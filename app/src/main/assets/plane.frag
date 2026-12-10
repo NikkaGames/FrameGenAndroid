@@ -7,7 +7,8 @@ uniform sampler2D colorB;
 uniform vec2 pixel;
 #ifdef LONG_PAIR
 uniform sampler2D tracks;
-uniform float tracked;
+uniform highp sampler2D pose;
+uniform sampler2D sites;
 #endif
 
 float cost(vec2 shift) {
@@ -56,8 +57,9 @@ vec2 fit_pan(vec2 seed) {
         for (int x = 0; x < 5; ++x) {
             vec2 tile = (first + vec2(float(x), float(y)) + 0.5) / count;
             vec4 track = texture2D(tracks, tile);
-            vec2 move = (track.rg * 255.0 - 128.0) / (640.0 * pixel.x);
-            vec2 pos = (origin + tile * span + 0.5 * move * pixel - uv) * vec2(3.0, 2.4);
+            vec2 move = (track.rg * 255.0 - 128.0) / (320.0 * pixel.x);
+            vec2 offset = (texture2D(sites, tile).rg * 255.0 - 128.0) * pixel / (160.0 * pixel.x);
+            vec2 pos = (origin + tile * span + offset + 0.5 * move * pixel - uv) * vec2(3.0, 2.4);
             float weight = clamp((0.091 - track.b) * 20.0, 0.0, 1.0) * min(1.0, 4.0 * track.a);
             vec2 delta = move - seed;
             float loss = 1.0 + dot(delta, delta) / (scale * scale);
@@ -86,7 +88,7 @@ vec2 fit_pan(vec2 seed) {
 void follow(vec2 cell, vec2 seed, inout vec2 best, inout float err) {
     vec4 v = texture2D(tracks, cell / vec2(12.0, 6.0));
     if (v.b < 0.065 && v.a > 0.10) {
-        vec2 shift = clamp((v.rg * 255.0 - 128.0) / (640.0 * pixel.x), vec2(MIN_MOVE), vec2(MAX_MOVE));
+        vec2 shift = clamp((v.rg * 255.0 - 128.0) / (320.0 * pixel.x), vec2(MIN_MOVE), vec2(MAX_MOVE));
         check(shift, seed, best, err);
     }
 }
@@ -98,11 +100,11 @@ void main() {
     vec2 seed = readVec(c);
 #ifdef LONG_PAIR
     vec2 global = seed;
-    if (tracked > 0.5) {
-        vec2 fit = fit_pan(seed);
-        if (detail(fit) < detail(seed) + 0.018) seed = fit;
-        rg = (128.0 + codeVec(seed)) / 255.0;
-    }
+    vec2 fit = fit_pan(seed);
+    if (detail(fit) < detail(seed) + 0.018) seed = fit;
+    vec2 turn = pose_uv(pose, uv) / pixel;
+    if (length(turn) > 8.0 && detail(turn) < detail(seed)) seed = turn;
+    rg = (128.0 + codeVec(seed)) / 255.0;
 #endif
     vec2 best = seed;
     float first = detail(seed);
@@ -119,15 +121,13 @@ void main() {
         check(0.5 * seed, seed, best, err);
         check(1.5 * seed, seed, best, err);
         check(2.0 * seed, seed, best, err);
-        if (tracked > 0.5) {
-            // Tracks are centred on the older image. Look up the surrounding source patches.
-            vec2 pos = ((uv - 0.5 * seed * pixel) - vec2(0.05, 0.20)) / vec2(0.90, 0.62);
-            vec2 cell = floor(pos * vec2(12.0, 6.0) - 0.5) + 0.5;
-            follow(cell, seed, best, err);
-            follow(cell + vec2(1.0, 0.0), seed, best, err);
-            follow(cell + vec2(0.0, 1.0), seed, best, err);
-            follow(cell + 1.0, seed, best, err);
-        }
+        // Tracks are centred on the older image. Look up the surrounding source patches.
+        vec2 pos = ((uv - 0.5 * seed * pixel) - vec2(0.05, 0.20)) / vec2(0.90, 0.62);
+        vec2 cell = floor(pos * vec2(12.0, 6.0) - 0.5) + 0.5;
+        follow(cell, seed, best, err);
+        follow(cell + vec2(1.0, 0.0), seed, best, err);
+        follow(cell + vec2(0.0, 1.0), seed, best, err);
+        follow(cell + 1.0, seed, best, err);
         vec2 anchor = best;
 #else
         vec2 anchor = seed;

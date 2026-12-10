@@ -29,6 +29,7 @@ private:
     std::unique_ptr<Query> query;
     void stride(int64_t frame, bool grid);
     void track(int64_t frame);
+    void view_map(int older, int newer);
     void bind_pair(int older, int newer, GLenum unit = GL_TEXTURE0) const;
     void min_pass(int input, int output, int side, int out);
     void pan_pass(int older, int newer);
@@ -39,15 +40,17 @@ private:
     Sample prepared{-1, -1, 0.f};
     enum Stage { empty, pan_done, map_done, vec_done, layer_ok } stage = empty;
     ASurfaceTexture* source;
-    int width, height, tiles_x, tiles_y, fine_w, fine_h, patch_w, patch_h;
+    int width, height, map_w, map_h, tiles_x, tiles_y, fine_w, fine_h, patch_w, patch_h;
     int small_w, small_h, wide_w, wide_h, seed_w, seed_h, side_w, side_h;
     int matte_w, matte_h;
     enum { patch0 = Timing::slots, small0 = 2 * Timing::slots, rows = 3 * Timing::slots,
            wide_map, field, dense, edge_map, surface, seeds, paths, detail, scene, last_pan, evidence,
-           region, last_reg, matte, last_mat, mixture, costs, groups, rough,
+           region, last_reg, matte, last_mat, mixture, sites, view, coeff, pose, last_pose, costs, groups, rough,
            pan_map, thumb0, thumb1, anchor, trackrow, track0, external = track0 + Timing::slots };
     GLuint copy, pack, reduce, camera[3], plane, minimum, search, wide, flow, refine, edge, show, blit, front = 0;
     GLuint match = 0, sides = 0, support = 0;
+    GLuint rank = 0, fit = 0, project = 0;
+    GLuint corners = 0, view_row = 0, view_vec = 0;
     GLuint survey = 0, smooth = 0, expose = 0, gather = 0, segment = 0, blend = 0;
     GLint use_mask = -1, phase_at = -1;
     uint64_t sequence = 0, serial[Timing::slots] = {};
@@ -60,6 +63,4 @@ private:
     GLuint tex[external + 1] = {}, fbo[external] = {};
     GLint xform, blend_at, scan[3], min_side;
     bool grid_pan = false;
-    bool tracks[Timing::slots] = {};
-    GLint use_track = -1;
 };

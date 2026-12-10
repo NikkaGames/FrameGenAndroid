@@ -24,7 +24,7 @@ void main() {
     float index = floor(gl_FragCoord.x) + 9.0 * floor(gl_FragCoord.y);
     vec2 tile = vec2(mod(index, 12.0), floor(index / 12.0));
     vec4 track = texture2D(tracks, (tile + 0.5) / vec2(12.0, 6.0));
-    shift = (track.rg * 255.0 - 128.0) / (640.0 * pixel.x);
+    shift = (track.rg * 255.0 - 128.0) / (320.0 * pixel.x);
     if (index >= 72.0) shift = (index - 72.0) * 0.25 * seed;
     shift = clamp(shift, vec2(MIN_MOVE), vec2(MAX_MOVE));
 #endif

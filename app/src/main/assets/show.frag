@@ -4,6 +4,10 @@ uniform sampler2D newer;
 uniform sampler2D flow;
 #ifdef LONG_PAIR
 uniform sampler2D front;
+uniform highp sampler2D pose;
+uniform vec2 texel;
+#else
+#define texel pixel
 #endif
 uniform vec2 pixel;
 uniform vec2 grid;
@@ -36,8 +40,8 @@ void tryCell(vec2 cell, inout vec4 field, inout mediump vec3 a, inout mediump ve
 #if defined(LONG_PAIR) && defined(GL_OES_standard_derivatives)
 // The second difference of three bilinear samples gives the Catmull-Rom correction along one texel axis.
 mediump vec3 edge_rgb(sampler2D src, vec2 at, vec2 axis, mediump vec3 rgb) {
-    float f = dot(fract(at / pixel - 0.5), axis);
-    vec2 step_uv = axis * pixel;
+    float f = dot(fract(at / texel - 0.5), axis);
+    vec2 step_uv = axis * texel;
     mediump vec3 sides = texture2D(src, at - step_uv).rgb + texture2D(src, at + step_uv).rgb;
     return clamp(rgb + 0.5 * f * (1.0 - f) * (2.0 * rgb - sides), 0.0, 1.0);
 }
@@ -64,8 +68,39 @@ vec4 shade(mediump vec3 rawA, mediump vec3 rawB) {
     bool direct = all(lessThanEqual(abs(field.rg), vec2(0.51)));
     vec2 warp = direct ? vec2(0.0) : field.rg * pixel;
     vec2 p = uv - phase * warp, q = uv + (1.0 - phase) * warp;
+    vec2 pivot = uv;
     mediump vec3 a = texture2D(older, p).rgb, b = texture2D(newer, q).rgb;
     mediump float error = diff(a, b);
+#ifdef LONG_PAIR
+    // At depth boundaries the filtered tile field can fall between the weapon and the camera motion.
+    vec2 turn = pose_uv(pose, uv);
+    if (length(turn / pixel) > 8.0) {
+        vec2 center = uv + (0.5 - phase) * turn;
+        turn = pose_uv(pose, center);
+        // A rotating camera traces a curve in screen space. Estimate its acceleration along the measured flow.
+        vec2 bend = phase * (1.0 - phase) *
+                    (pose_uv(pose, center + 0.25 * turn) - pose_uv(pose, center - 0.25 * turn));
+        turn = pose_uv(pose, uv + bend + (0.5 - phase) * turn);
+        vec2 cp = uv + bend - phase * turn, cq = uv + bend + (1.0 - phase) * turn;
+        mediump vec3 ca = texture2D(older, cp).rgb, cb = texture2D(newer, cq).rgb;
+        mediump float gap = diff(ca, cb);
+        bool same = length(turn / pixel - field.rg) < 1.5 + 0.035 * length(field.rg);
+        if ((gap + 0.003 < error || (same && gap < 0.027)) && all(greaterThanEqual(min(cp, cq), 0.5 * texel)) &&
+                all(lessThanEqual(max(cp, cq), 1.0 - 0.5 * texel))) {
+            vec2 x = vec2(3.0, 1.0) * pixel, y = vec2(-1.0, 3.0) * pixel;
+            float patch = diff(texture2D(older, cp + x).rgb, texture2D(newer, cq + x).rgb)
+                        + diff(texture2D(older, cp + y).rgb, texture2D(newer, cq + y).rgb);
+            if (gap + 0.5 * patch < (same ? 0.044 : 0.025) + error) {
+                p = cp; q = cq; a = ca; b = cb;
+                pivot += bend;
+                mid = uv + bend + (0.5 - phase) * turn;
+                field = vec4(turn / pixel, colorKey(mix(ca, cb, phase)));
+                direct = false;
+                error = gap;
+            }
+        }
+    }
+#endif
 #ifdef GL_OES_standard_derivatives
 #ifdef LONG_PAIR
 #define MIN_ERR 0.011
@@ -127,7 +162,7 @@ vec4 shade(mediump vec3 rawA, mediump vec3 rawB) {
         float one = abs(2.0 * w - 1.0) * smoothstep(0.012, 0.10, mix(ca, cb, w) - gap * min(w, 1.0 - w));
         float cover = layer.a * max(both, one * mix(0.24, 1.0, fit));
         cover = max(cover, smoothstep(0.04, 0.75, layer.a) * smoothstep(0.008, 0.080, shared));
-        vec2 margin = 0.5 * pixel;
+        vec2 margin = 0.5 * texel;
         bool left_ok = all(greaterThanEqual(fp, margin)) && all(lessThanEqual(fp, 1.0 - margin));
         bool right_ok = all(greaterThanEqual(fq, margin)) && all(lessThanEqual(fq, 1.0 - margin));
         if (!left_ok || !right_ok) {
@@ -179,7 +214,7 @@ vec4 shade(mediump vec3 rawA, mediump vec3 rawB) {
     }
     if (error > 0.045) {
         // Adjacent tiles can follow different objects. Test their actual vectors at the silhouette.
-        vec2 cell = floor(mid * grid);
+        vec2 start = field.rg, cell = floor(mid * grid);
         vec2 part = mid * grid - cell - 0.5;
         tryCell(cell, field, a, b, error);
         if (error > 0.045) {
@@ -194,10 +229,11 @@ vec4 shade(mediump vec3 rawA, mediump vec3 rawB) {
             b = rawB;
             error = still;
         }
+        if (any(notEqual(field.rg, start))) pivot = uv;
     }
-    p = uv - phase * field.rg * pixel;
-    q = uv + (1.0 - phase) * field.rg * pixel;
-    vec2 margin = 0.5 * pixel;
+    p = pivot - phase * field.rg * pixel;
+    q = pivot + (1.0 - phase) * field.rg * pixel;
+    vec2 margin = 0.5 * texel;
     bool fromA = all(greaterThanEqual(p, margin)) && all(lessThanEqual(p, 1.0 - margin));
     bool fromB = all(greaterThanEqual(q, margin)) && all(lessThanEqual(q, 1.0 - margin));
     mediump float weight = phase;
@@ -299,6 +335,21 @@ void main() {
     mediump vec3 raw_a = texture2D(older, uv).rgb, raw_b = texture2D(newer, uv).rgb;
     vec4 base = shade(raw_a, raw_b);
 #ifdef LONG_PAIR
+    float stay = diff(raw_a, raw_b);
+    if (stay < 0.010) {
+        vec2 dx = vec2(2.0, 1.0) * texel, dy = vec2(-1.0, 2.0) * texel;
+        vec3 ax = texture2D(older, uv + dx).rgb, ay = texture2D(older, uv + dy).rgb;
+        vec2 drift = vec2(diff(ax, texture2D(newer, uv + dx).rgb), diff(ay, texture2D(newer, uv + dy).rgb));
+        vec2 detail = vec2(diff(raw_a, ax), diff(raw_a, ay));
+        // Along a fixed silhouette the neighbouring sample on the scenery side can change.
+        vec2 edge = detail - 5.0 * drift;
+        float cut = 0.025 + 2.0 * stay;
+        bool stable = (drift.x < 0.009 && edge.x > cut) || (drift.y < 0.009 && edge.y > cut);
+        if (stable || (stay < 0.005 && max(drift.x, drift.y) < 0.006 && max(detail.x, detail.y) > 0.004)) {
+            gl_FragColor = vec4(mix(raw_a, raw_b, phase), 1.0);
+            return;
+        }
+    }
     if (has_mask) {
         vec4 layer = recover(base.rgb, raw_a, raw_b);
         base.rgb = mix(base.rgb, layer.rgb, layer.a);

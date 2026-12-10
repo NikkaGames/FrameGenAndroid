@@ -28,7 +28,7 @@ The scalable HUD shows output FPS, detected input FPS (`IN`), frame time and ava
 
 A C++ render thread acquires frames from an Android `SurfaceTexture`. The input detector measures several windows of capture activity before changing the timing and motion search. At or above the selected output rate, the renderer presents real captures directly. For interpolation, OpenGL ES shaders estimate camera and object motion once per pair and use luminance and chroma to select between the real captures at moving edges. During rapid turns at 60 FPS, a reduced-resolution motion field identifies foreground objects moving more slowly than the scenery.
 
-At 30 FPS, a wider motion search spans the longer interval between captures. The renderer uses the preceding capture to help identify newly exposed scenery and checks the foreground estimate against both current source images. It copies real frames directly. Interpolation typically buffers about two game frames.
+At 30 FPS, the renderer tracks textured features across each pair of captures and fits a projective transform for camera turns. It checks that transform against the source pixels so a weapon, character or screen-fixed control can follow its own motion. The motion search uses a grid up to 1280 px on the long edge. Color sampling and presentation use the selected resolution, including Native. The preceding capture helps identify newly exposed scenery. Real frames are copied directly. Interpolation typically buffers about two game frames.
 
 ## Build
 
