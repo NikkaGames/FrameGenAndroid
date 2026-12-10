@@ -322,13 +322,15 @@ vec4 recover(vec3 base, mediump vec3 raw_a, mediump vec3 raw_b, vec4 mass, bool 
     if (local) {
         vec4 layer = texture2D(front, uv);
         v = readVec((layer.rg * 255.0 - 128.0) / max(layer.b, 0.025));
-        layer = texture2D(front, uv + (0.5 - phase) * v * pixel);
-        v = readVec((layer.rg * 255.0 - 128.0) / max(layer.b, 0.025));
+        if (phase != 0.5) {
+            layer = texture2D(front, uv + (0.5 - phase) * v * pixel);
+            v = readVec((layer.rg * 255.0 - 128.0) / max(layer.b, 0.025));
+        }
     } else {
         v = motion(texture2D(region, uv).rg);
-        v = motion(texture2D(region, uv + (0.5 - phase) * v * pixel).rg);
+        if (phase != 0.5) v = motion(texture2D(region, uv + (0.5 - phase) * v * pixel).rg);
     }
-    cam = motion(texture2D(camera, uv + (0.5 - phase) * cam * pixel).rg);
+    if (phase != 0.5) cam = motion(texture2D(camera, uv + (0.5 - phase) * cam * pixel).rg);
     vec2 p = uv - phase * v * pixel, q = uv + (1.0 - phase) * v * pixel;
     vec2 pa = uv - phase * cam * pixel, pb = uv + (1.0 - phase) * cam * pixel;
     vec3 a = texture2D(older, pa).rgb, b = texture2D(newer, pb).rgb;

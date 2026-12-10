@@ -8,6 +8,7 @@ vec2 unpack(vec2 rg) { return readVec(255.0 * rg - 128.0); }
 float diff(vec3 a, vec3 b) { return dot(abs(a - b), vec3(0.25, 0.5, 0.25)); }
 
 vec2 center(sampler2D map, vec2 v) {
+    if (phase == 0.5) return v;
     return unpack(texture2D(map, uv + (0.5 - phase) * v * pixel).rg);
 }
 
@@ -22,7 +23,7 @@ vec2 front_v(vec4 layer) {
 vec4 cross_fg(vec2 cam) {
     vec4 layer = texture2D(front, uv);
     if (layer.a < 0.12 || layer.b < 0.025) return vec4(0.0);
-    layer = texture2D(front, uv + (0.5 - phase) * front_v(layer) * pixel);
+    if (phase != 0.5) layer = texture2D(front, uv + (0.5 - phase) * front_v(layer) * pixel);
     vec2 v = front_v(layer);
     if (layer.a < 0.12 || length(v - cam) < 3.0) return vec4(0.0);
     vec2 p = uv - phase * v * pixel, q = uv + (1.0 - phase) * v * pixel;

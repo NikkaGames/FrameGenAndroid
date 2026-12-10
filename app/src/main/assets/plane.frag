@@ -99,18 +99,23 @@ void main() {
     vec2 c = rg * 255.0 - 128.0;
     vec2 seed = readVec(c);
 #ifdef LONG_PAIR
+    float first = detail(seed);
     vec2 global = seed;
     vec2 fit = fit_pan(seed);
-    if (detail(fit) < detail(seed) + 0.018) seed = fit;
+    float trial = detail(fit);
+    if (trial < first + 0.018) { seed = fit; first = trial; }
     vec2 turn = pose_uv(pose, uv) / pixel;
-    if (length(turn) > 8.0 && detail(turn) < detail(seed)) seed = turn;
+    if (length(turn) > 8.0) {
+        trial = detail(turn);
+        if (trial < first) { seed = turn; first = trial; }
+    }
     rg = (128.0 + codeVec(seed)) / 255.0;
 #endif
     vec2 best = seed;
-    float first = detail(seed);
 #ifdef LONG_PAIR
     if (first > 0.024)
 #else
+    float first = detail(seed);
     if (first > 0.073)
 #endif
     {

@@ -73,6 +73,7 @@ vec2 readVec(vec2 code) {
 vec2 guide_v(sampler2D map, vec2 uv, vec2 pixel, float phase, bool weighted) {
     vec4 cell = texture2D(map, uv);
     vec2 v = readVec((255.0 * cell.rg - 128.0) / (weighted ? max(0.025, cell.b) : 1.0)) * pixel;
+    if (phase == 0.5) return v;
     cell = texture2D(map, uv + (0.5 - phase) * v);
     return readVec((255.0 * cell.rg - 128.0) / (weighted ? max(0.025, cell.b) : 1.0)) * pixel;
 }

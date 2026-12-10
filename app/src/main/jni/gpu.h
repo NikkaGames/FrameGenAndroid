@@ -50,10 +50,10 @@ private:
     GLuint copy, pack, reduce, camera[3], plane, minimum, search, wide, flow, refine, edge, show, blit, front = 0;
     GLuint match = 0, sides = 0, support = 0, object = 0;
     GLuint rank = 0, fit = 0, project = 0, curve = 0;
-    GLuint resolve = 0;
+    GLuint resolve = 0, pan_show = 0;
     GLuint corners = 0, view_row = 0, view_vec = 0;
     GLuint survey = 0, smooth = 0, expose = 0, gather = 0, segment = 0, blend = 0;
-    GLint use_mask = -1, phase_at = -1, arc_at = -1, fine_at = -1, guide_on = -1, view_at = -1;
+    GLint use_mask = -1, phase_at = -1, arc_at = -1, fine_at = -1, guide_on = -1, view_at = -1, mix_pass = -1, pan_at = -1;
     uint64_t sequence = 0, serial[Timing::slots] = {};
     int64_t stamp = 0, stamps[Timing::slots] = {};
     struct History {

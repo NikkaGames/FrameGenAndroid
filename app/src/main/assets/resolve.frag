@@ -5,17 +5,20 @@ uniform vec2 pixel, texel, guide_px;
 uniform float phase;
 const mediump vec3 luma = vec3(0.25, 0.5, 0.25);
 
-#ifdef PAIR_VIEW
-varying float pan_view;
+#ifdef PAN_OUT
 vec2 move_uv(vec4 cell) {
     vec4 code = floor(cell * 255.0 + 0.5);
     vec2 low = vec2(floor(code.a / 16.0), mod(code.a, 16.0));
     return (16.0 * code.rg + low - 2048.0) * (0.25 * pixel);
 }
 
-void pan_out() {
-    vec2 mid = uv + (0.5 - phase) * move_uv(texture2D(guide, uv));
-    vec4 cell = texture2D(guide, mid);
+void main() {
+    vec2 mid = uv;
+    vec4 cell = texture2D(guide, uv);
+    if (phase != 0.5) {
+        mid += (0.5 - phase) * move_uv(cell);
+        cell = texture2D(guide, mid);
+    }
     vec2 v = move_uv(cell), p = uv - phase * v, q = p + v;
     vec2 at = vec2(0.5 * clamp(uv.x, 0.5 / 48.0, 1.0 - 0.5 / 48.0), uv.y);
     vec2 cam = pose_uv(pose, at), bend = pose_uv(pose, at + vec2(0.5, 0.0));
@@ -52,15 +55,8 @@ void pan_out() {
 #endif
     gl_FragColor = vec4(pin ? mix(ra, rb, phase) : mix(a, b, w), 1.0);
 }
-#endif
-
+#else
 void main() {
-#ifdef PAIR_VIEW
-    if (pan_view > 0.5) {
-        pan_out();
-        return;
-    }
-#endif
     vec2 cell = uv / guide_px - 0.5;
     vec2 at = (floor(cell) + 0.5) * guide_px, f = fract(cell);
     vec4 a0 = texture2D(guide, at), a1 = texture2D(guide, at + vec2(guide_px.x, 0.0));
@@ -94,3 +90,4 @@ void main() {
 #endif
     gl_FragColor = vec4(pin ? mix(ra, rb, phase) : clamp(rgb, 0.0, 1.0), 1.0);
 }
+#endif

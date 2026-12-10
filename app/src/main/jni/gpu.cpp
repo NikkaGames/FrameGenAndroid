@@ -224,23 +224,31 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
     const std::string view_def = pair_map ? "#define PAIR_VIEW\n" : "";
     show = program(guide_vs, view_def + warp + motion_src("show.frag"));
     if (native_map) {
-        resolve = program(guide_vs, view_def + "#define WARP_PASS\n" + motion_src(slow ? "resolve.frag" : "sample.frag"));
-        glUseProgram(resolve);
-        glUniform1i(glGetUniformLocation(resolve, "older"), 0);
-        glUniform1i(glGetUniformLocation(resolve, "newer"), 1);
-        glUniform1i(glGetUniformLocation(resolve, "flow"), 2);
-        glUniform1i(glGetUniformLocation(resolve, "guide"), 4);
-        glUniform1i(glGetUniformLocation(resolve, "front"), 3);
-        glUniform1i(glGetUniformLocation(resolve, "pose"), 7);
-        glUniform2f(glGetUniformLocation(resolve, "pixel"), dx, dy);
-        glUniform2f(glGetUniformLocation(resolve, "texel"), 1.f / w, 1.f / h);
-        glUniform2f(glGetUniformLocation(resolve, "guide_px"), 1.f / guide_w, 1.f / guide_h);
+        const std::string display = "#define WARP_PASS\n" + motion_src(slow ? "resolve.frag" : "sample.frag");
+        resolve = program(guide_vs, display);
+        if (pair_map) pan_show = program(guide_vs, "#define PAN_OUT\n" + display);
+        for (GLuint pass : {resolve, pan_show}) {
+            if (!pass) continue;
+            glUseProgram(pass);
+            glUniform1i(glGetUniformLocation(pass, "older"), 0);
+            glUniform1i(glGetUniformLocation(pass, "newer"), 1);
+            glUniform1i(glGetUniformLocation(pass, "flow"), 2);
+            glUniform1i(glGetUniformLocation(pass, "guide"), 4);
+            glUniform1i(glGetUniformLocation(pass, "front"), 3);
+            glUniform1i(glGetUniformLocation(pass, "pose"), 7);
+            glUniform2f(glGetUniformLocation(pass, "pixel"), dx, dy);
+            glUniform2f(glGetUniformLocation(pass, "texel"), 1.f / w, 1.f / h);
+            glUniform2f(glGetUniformLocation(pass, "guide_px"), 1.f / guide_w, 1.f / guide_h);
+            if (pair_map) {
+                // Only the selected quad reaches the fragment stage; each program carries its own sampling code.
+                glUniform1i(glGetUniformLocation(pass, "camera"), 6);
+                glUniform1i(glGetUniformLocation(pass, "map_pass"), pass == pan_show ? 1 : 2);
+            }
+        }
         fine_at = glGetUniformLocation(resolve, "phase");
         if (pair_map) {
-            glUniform1i(glGetUniformLocation(resolve, "camera"), 6);
-            glUseProgram(show);
+            pan_at = glGetUniformLocation(pan_show, "phase");
             view_at = glGetUniformLocation(show, "map_pass");
-            glDeleteShader(guide_vs);
         }
     }
     if (slow) {
@@ -277,7 +285,8 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
         expose = program(vert, motion_src("visible.frag"));
         gather = program(vert, motion_src("local.frag"));
         segment = program(vert, motion_src("matte.frag"));
-        blend = program(vert, motion_src("blend.frag"));
+        blend = program(guide_vs, motion_src("blend.frag"));
+        mix_pass = glGetUniformLocation(blend, "map_pass");
         for (GLuint pass : {match, sides, support, expose, gather, segment, blend, object}) {
             glUseProgram(pass);
             glUniform1i(glGetUniformLocation(pass, "older"), 0);
@@ -331,6 +340,7 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
     }
     blit = program(vert, read_src(assets, "blit.frag"));
     query.reset(new Query(assets, vert, Timing::long_gap(fps), map_w, map_h));
+    if (pair_map) glDeleteShader(guide_vs);
     glDeleteShader(vert);
     glUseProgram(blit);
     glUniform1i(glGetUniformLocation(blit, "source"), 0);
@@ -489,7 +499,7 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
 }
 
 Gpu::~Gpu() {
-    for (GLuint pass : {match, sides, support, object, front, corners, view_row, view_vec, rank, fit, project, curve, resolve,
+    for (GLuint pass : {match, sides, support, object, front, corners, view_row, view_vec, rank, fit, project, curve, resolve, pan_show,
                         survey, smooth, expose, gather, segment, blend})
         if (pass) glDeleteProgram(pass);
     if (camera[2]) glDeleteProgram(camera[2]);
@@ -1023,6 +1033,7 @@ void Gpu::draw(int older, int newer, float phase, int out_w, int out_h) {
             glViewport(0, 0, matte_w, matte_h);
             glUseProgram(blend);
             glUniform1f(phase_at, at);
+            glUniform1i(mix_pass, pass);
             bind_pair(last_mat, last_reg, GL_TEXTURE4);
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         }
@@ -1046,11 +1057,12 @@ void Gpu::draw(int older, int newer, float phase, int out_w, int out_h) {
         return;
     }
     // A pan keeps its midpoint guide. For independent motion, write visibility at the actual output phase.
+    const bool first_mid = !mid_ok && view_at >= 0 && phase == 0.5f;
     if (!mid_ok && (!front || view_at >= 0)) {
-        compose(0.5f, 1);
+        compose(0.5f, first_mid ? 0 : 1);
         mid_ok = true;
     }
-    if (front) compose(phase, view_at >= 0 ? 2 : 0);
+    if (front && !first_mid) compose(phase, view_at >= 0 ? 2 : 0);
     else bind_pair(older, newer);
     screen();
     glUseProgram(resolve);
@@ -1058,4 +1070,9 @@ void Gpu::draw(int older, int newer, float phase, int out_w, int out_h) {
     glActiveTexture(GL_TEXTURE4);
     glBindTexture(GL_TEXTURE_2D, tex[guide]);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    if (pan_show) {
+        glUseProgram(pan_show);
+        glUniform1f(pan_at, phase);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
 }
