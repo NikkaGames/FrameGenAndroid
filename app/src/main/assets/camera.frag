@@ -15,7 +15,9 @@ void main() {
     if (scan.x < 1.0) shift = seed + shift * mix(vec2(1.0), vec2(2.0), step(vec2(40.0), abs(seed)));
     else shift = sign(shift) * (min(abs(shift), 40.0) + 4.0 * max(abs(shift) - 40.0, 0.0));
 #else
-    if (scan.x < 1.0) shift += seed;
+    if (scan.x < 1.0) shift = seed + shift * mix(vec2(1.0), vec2(2.0), step(vec2(64.0), abs(seed)));
+    else if (max(abs(seed.x), abs(seed.y)) > max(8.0, 0.012 / pixel.x))
+        shift += 4.0 * (shift - clamp(shift, -60.0, 60.0));
 #endif
 #ifdef TRACK_CAM
     // The 72 measured displacements include foreground and background candidates.

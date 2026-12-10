@@ -288,7 +288,7 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
     glUniform2f(glGetUniformLocation(show, "grid"), patch_w, patch_h);
     glUseProgram(edge);
     glUniform1i(glGetUniformLocation(edge, "field"), 2);
-    if (sides) glUniform1i(glGetUniformLocation(edge, "paths"), 3);
+    glUniform1i(glGetUniformLocation(edge, sides ? "paths" : "pan"), 3);
     glUniform2f(glGetUniformLocation(edge, "grid"), fine_w, fine_h);
     glUseProgram(refine);
     glUniform1i(glGetUniformLocation(refine, "field"), 2);
@@ -747,10 +747,8 @@ void Gpu::edges() {
     glUseProgram(edge);
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D, tex[dense]);
-    if (sides) {
-        glActiveTexture(GL_TEXTURE3);
-        glBindTexture(GL_TEXTURE_2D, tex[paths]);
-    }
+    glActiveTexture(GL_TEXTURE3);
+    glBindTexture(GL_TEXTURE_2D, tex[sides ? paths : pan_map]);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     if (front) {
         glBindFramebuffer(GL_FRAMEBUFFER, fbo[anchor]);

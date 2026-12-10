@@ -8,11 +8,7 @@ const mediump vec3 luma = vec3(0.25, 0.5, 0.25);
 
 vec2 motion(vec2 rg) {
     vec2 code = rg * 255.0 - 128.0;
-#ifdef LONG_PAIR
     return readVec(code);
-#else
-    return code - 0.5 * clamp(code, -96.0, 96.0);
-#endif
 }
 
 float diff(mediump vec3 a, mediump vec3 b) {
@@ -35,7 +31,7 @@ float support(vec2 v, out float bias) {
     return 0.065 * min(fit.x, fit.y) + 0.024 * max(fit.x, fit.y);
 }
 
-float edge_err(vec2 move, out mediump vec3 color) {
+float edge_err(vec2 move, float bias, out mediump vec3 color) {
     vec2 d = 0.5 * move * pixel, p = uv - d, q = uv + d;
     vec2 dx = vec2(3.75, 0.75) * pixel, dy = vec2(-0.75, 3.75) * pixel;
     mediump vec3 a = texture2D(older, p).rgb, b = texture2D(newer, q).rgb;
@@ -43,7 +39,7 @@ float edge_err(vec2 move, out mediump vec3 color) {
     mediump vec3 ay = texture2D(older, p + dy).rgb - a, by = texture2D(newer, q + dy).rgb - b;
     mediump vec3 miss = abs(ax - bx) + abs(ay - by);
     mediump vec3 shared = 0.5 * (abs(ax) + abs(bx) + abs(ay) + abs(by) - miss);
-    color = 0.5 * (a + b);
+    color = mix(a, b, bias);
     return dot(0.60 * abs(a - b) + 0.16 * miss - 0.60 * shared, luma);
 }
 
@@ -51,13 +47,39 @@ void offer(vec2 move, inout vec4 best, inout float rank) {
     if (all(lessThan(abs(move - best.rg), vec2(0.65)))) return;
     mediump vec3 color;
     float bias;
-    float err = edge_err(move, color) - support(move, bias);
+    float vote = support(move, bias);
+    float err = edge_err(move, bias, color) - vote;
     if (err + 0.002 < rank) {
         rank = err;
-        best = vec4(move, dot(color, luma), bias);
+        best = vec4(move, colorKey(color));
     }
 }
 #else
+uniform sampler2D pan;
+
+// A slower foreground surface must agree across captures and reveal a different surface along the camera motion.
+void occlude(vec2 move, vec2 cam, mediump vec3 back, inout vec4 pick, inout float score) {
+    if (dot(move, move) > 0.4225 * dot(cam, cam)) return;
+    vec2 d = 0.5 * move * pixel, p = uv - d, q = uv + d;
+    vec2 bp = p + cam * pixel, bq = q - cam * pixel, margin = 0.5 * pixel;
+    if (any(lessThan(min(min(p, q), min(bp, bq)), margin)) ||
+        any(greaterThan(max(max(p, q), max(bp, bq)), 1.0 - margin))) return;
+    mediump vec3 a = texture2D(older, p).rgb, b = texture2D(newer, q).rgb;
+    mediump float gap = diff(a, b);
+    if (gap > 0.084 || min(diff(a, back), diff(b, back)) < 0.045) return;
+    mediump vec3 da = a - texture2D(newer, bp).rgb, db = b - texture2D(older, bq).rgb;
+    mediump float reveal = dot(abs(da) + abs(db) - abs(da - db), 0.5 * luma);
+    if (reveal < 0.055 + 2.0 * gap) return;
+    vec2 dx = vec2(2.5, 0.75) * pixel, dy = vec2(-0.75, 2.5) * pixel;
+    mediump float fit = 0.5 * gap +
+        0.25 * (diff(texture2D(older, p + dx).rgb, texture2D(newer, q + dx).rgb) +
+                diff(texture2D(older, p + dy).rgb, texture2D(newer, q + dy).rgb));
+    float seen = smoothstep(0.045, 0.15, reveal - 2.0 * fit) * (1.0 - smoothstep(0.015, 0.065, fit));
+    if (seen <= 0.68 || fit >= score) return;
+    score = fit;
+    pick = vec4((128.0 + codeVec(move)) / 255.0, colorKey(0.5 * (a + b)));
+}
+
 void choose(vec4 local, vec2 span, mediump vec3 back, inout vec4 best, inout float rank) {
     vec2 v = motion(local.rg);
     if (all(lessThan(abs(v - best.rg), vec2(0.6)))) return;
@@ -88,8 +110,33 @@ void main() {
     vec4 tr = texture2D(field, (cell + vec2(1.0, 0.0)) / grid);
     vec4 bl = texture2D(field, (cell + vec2(0.0, 1.0)) / grid);
     vec4 br = texture2D(field, (cell + 1.0) / grid);
+    bool uniform_v = all(equal(tl.rg, tr.rg)) && all(equal(tl.rg, bl.rg)) && all(equal(tl.rg, br.rg));
 #ifndef LONG_PAIR
-    if (all(equal(tl.rg, tr.rg)) && all(equal(tl.rg, bl.rg)) && all(equal(tl.rg, br.rg))) {
+    vec2 cam = motion(texture2D(pan, vec2(0.5)).rg), v = motion(fieldVal.rg);
+    // Resolve the foreground at the pair midpoint so all output phases share its motion.
+    if (length(cam) > max(10.0, 0.019 / pixel.x) && length(v - cam) < 0.55 * length(cam)) {
+        vec2 span = 0.5 * v * pixel;
+        mediump vec3 back = 0.5 * (texture2D(older, uv - span).rgb + texture2D(newer, uv + span).rgb);
+        vec4 held = fieldVal;
+        float score = 1.0;
+        occlude(vec2(0.0), cam, back, held, score);
+        if (!uniform_v) {
+            occlude(motion(tl.rg), cam, back, held, score);
+            occlude(motion(tr.rg), cam, back, held, score);
+            occlude(motion(bl.rg), cam, back, held, score);
+            occlude(motion(br.rg), cam, back, held, score);
+        }
+        for (int side = -1; side <= 1; side += 2) {
+            vec2 at = uv + float(side) * 0.3 * v * pixel;
+            vec2 cell_uv = (floor(at * grid) + 0.5) / grid;
+            occlude(motion(texture2D(field, cell_uv).rg), cam, back, held, score);
+        }
+        if (score < 1.0) {
+            gl_FragColor = held;
+            return;
+        }
+    }
+    if (uniform_v) {
         gl_FragColor = vec4(tl.rg, fieldVal.ba);
         return;
     }
@@ -101,22 +148,22 @@ void main() {
         vec2 lo = min(min(tl.rg, tr.rg), min(bl.rg, br.rg));
         vec2 hi = max(max(tl.rg, tr.rg), max(bl.rg, br.rg));
         if (length(motion(hi) - motion(lo)) <= 2.0) {
-            gl_FragColor = vec4(fieldVal.rg, fieldVal.b, 0.5);
+            gl_FragColor = fieldVal;
             return;
         }
     }
     vec2 left = side(texture2D(paths, uv - span), true), right = side(texture2D(paths, uv + span), false);
     vec4 here = texture2D(paths, uv);
     vec2 a = side(here, true), b = side(here, false);
-    if (all(equal(tl.rg, tr.rg)) && all(equal(tl.rg, bl.rg)) && all(equal(tl.rg, br.rg)) &&
-            max(max(length(base-left), length(base-right)), max(length(base-a), length(base-b))) < 1.5) {
-        gl_FragColor = vec4(tl.rg, fieldVal.b, 0.5);
+    if (uniform_v && max(max(length(base-left), length(base-right)), max(length(base-a), length(base-b))) < 1.5) {
+        gl_FragColor = vec4(tl.rg, fieldVal.ba);
         return;
     }
     mediump vec3 color;
     float bias;
-    float rank = edge_err(base, color) - support(base, bias);
-    best.ba = vec2(dot(color, luma), bias);
+    float vote = support(base, bias);
+    float rank = edge_err(base, bias, color) - vote;
+    best.ba = colorKey(color);
     offer(motion(tl.rg), best, rank);
     offer(motion(tr.rg), best, rank);
     offer(motion(bl.rg), best, rank);
@@ -135,7 +182,6 @@ void main() {
         }
     }
     if (dot(left-right, left-right) < 45.0) offer(0.5 * (left + right), best, rank);
-    vec2 code = codeVec(best.rg);
 #else
     vec2 span = best.rg * pixel;
     mediump vec3 a = texture2D(older, uv - 0.5 * span).rgb;
@@ -146,7 +192,7 @@ void main() {
     choose(tr, span, back, best, rank);
     choose(bl, span, back, best, rank);
     choose(br, span, back, best, rank);
-    vec2 code = best.rg + clamp(best.rg, -48.0, 48.0);
 #endif
+    vec2 code = codeVec(best.rg);
     gl_FragColor = vec4((128.0 + code) / 255.0, best.ba);
 }

@@ -24,7 +24,9 @@ The launcher saves the game FPS, output rate, resolution, and performance overla
 
 ## Renderer
 
-A C++ render thread acquires frames from an Android `SurfaceTexture`. OpenGL ES shaders estimate camera and local object motion once per pair of game frames. At 30 FPS input, the renderer also compares the pair with the preceding capture to determine which source still shows the background around a moving object. It estimates visibility at reduced resolution and samples colors from the full-resolution captures. The renderer copies real frames directly. Interpolation typically buffers about two game frames.
+A C++ render thread acquires frames from an Android `SurfaceTexture`. OpenGL ES shaders estimate camera and object motion once per pair. Both input modes use luminance and chroma to select between the two real captures at moving edges. During rapid turns at 60 FPS, the renderer checks a reduced-resolution motion field for foreground objects moving more slowly than the scenery. All generated frames from that pair share the result.
+
+At 30 FPS, a wider motion search spans the longer interval between captures. The renderer uses the preceding capture to help identify newly exposed scenery and checks the foreground estimate against both current source images. It copies real frames directly. Interpolation typically buffers about two game frames.
 
 ## Build
 
