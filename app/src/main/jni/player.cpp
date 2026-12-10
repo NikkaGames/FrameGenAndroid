@@ -1,0 +1,364 @@
+#include "gpu.h"
+#include "hud.h"
+#include "timing.h"
+#include <EGL/egl.h>
+#include <android/asset_manager_jni.h>
+#include <android/choreographer.h>
+#include <android/looper.h>
+#include <android/log.h>
+#include <android/native_window_jni.h>
+#include <android/surface_texture_jni.h>
+#include <dlfcn.h>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <thread>
+
+namespace {
+class Egl {
+public:
+    EGLDisplay display = EGL_NO_DISPLAY;
+    EGLSurface surface = EGL_NO_SURFACE;
+    EGLContext context = EGL_NO_CONTEXT;
+
+    void open(ANativeWindow* window) {
+        display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+        if (display == EGL_NO_DISPLAY || !eglInitialize(display, nullptr, nullptr))
+            throw std::runtime_error("Cannot initialize EGL");
+        const EGLint attrs[] = {EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE,
+            EGL_OPENGL_ES2_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_NONE};
+        EGLConfig config;
+        EGLint count = 0;
+        if (!eglChooseConfig(display, attrs, &config, 1, &count) || !count)
+            throw std::runtime_error("No RGB EGL window configuration");
+        const EGLint ctx[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
+        context = eglCreateContext(display, config, EGL_NO_CONTEXT, ctx);
+        surface = eglCreateWindowSurface(display, config, window, nullptr);
+        if (context == EGL_NO_CONTEXT || surface == EGL_NO_SURFACE ||
+                !eglMakeCurrent(display, surface, surface, context))
+            throw std::runtime_error("Cannot bind the output surface");
+        eglSwapInterval(display, 1);
+    }
+
+    ~Egl() {
+        if (display != EGL_NO_DISPLAY) {
+            eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+            if (surface != EGL_NO_SURFACE) eglDestroySurface(display, surface);
+            if (context != EGL_NO_CONTEXT) eglDestroyContext(display, context);
+            eglTerminate(display);
+        }
+        eglReleaseThread();
+    }
+};
+
+void vote_rate(ANativeWindow* window, float hz) {
+    // Public since API 30. The AIDE NDK ships API 28 headers.
+    void* lib = dlopen("libnativewindow.so", RTLD_NOW);
+    if (!lib) return;
+    using SetRate = int32_t (*)(ANativeWindow*, float, int8_t);
+    using SetMode = int32_t (*)(ANativeWindow*, float, int8_t, int8_t);
+    auto set_mode = reinterpret_cast<SetMode>(dlsym(lib, "ANativeWindow_setFrameRateWithChangeStrategy"));
+    // FIXED_SOURCE lets SurfaceFlinger select an integer multiple of the chosen output rate.
+    const int8_t fixed = 1, always = 1;
+    if (!set_mode || set_mode(window, hz, fixed, always) != 0) {
+        auto set_rate = reinterpret_cast<SetRate>(dlsym(lib, "ANativeWindow_setFrameRate"));
+        if (set_rate) set_rate(window, hz, fixed);
+    }
+    dlclose(lib);
+}
+
+class Player {
+public:
+    const jobject asset_ref;
+    Player(jobject ref, AAssetManager* assets, ASurfaceTexture* source, ANativeWindow* window,
+           int w, int h, int fps, float hz) : asset_ref(ref), assets(assets), source(source), window(window),
+           width(w), height(h), game_fps(fps), mode_hz(hz), timing(fps, hz > 0.f ? hz : fps) {}
+    ~Player() {
+        live = false;
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            if (loop) ALooper_wake(loop);
+        }
+        if (worker.joinable()) worker.join();
+        ASurfaceTexture_release(source);
+        ANativeWindow_release(window);
+    }
+
+    void start() { worker = std::thread(&Player::run, this); }
+
+    void set_rate(float value) { mode_hz.store(value, std::memory_order_relaxed); }
+    void set_panel(float value) { panel_hz.store(value, std::memory_order_relaxed); }
+    void set_hud(int pct) { scale.store(pct, std::memory_order_relaxed); }
+    bool visible() const { return posted.load(std::memory_order_relaxed); }
+
+    std::string issue() {
+        std::lock_guard<std::mutex> guard(lock);
+        return error;
+    }
+
+    void stats(char* buf, size_t size) const {
+        float rate = Timing::limit(mode_hz.load(std::memory_order_relaxed));
+        if (rate == 0.f) {
+            std::snprintf(buf, size, "Waiting for the display refresh rate");
+            return;
+        }
+        std::snprintf(buf, size, "%d FPS output / %.0f Hz target\n%d captured, %d generated per second\nDisplay callbacks  %d Hz",
+                      out_rate.load(), rate, real_rate.load(), gen_rate.load(), hz.load());
+    }
+
+private:
+    AAssetManager* assets;
+    ASurfaceTexture* source;
+    ANativeWindow* window;
+    const int width, height, game_fps;
+    std::atomic<float> mode_hz, panel_hz{0.f};
+    std::atomic<int> scale{0};
+    std::unique_ptr<Hud> hud;
+    float applied = 0.f, physical = 0.f;
+    Timing timing;
+    std::thread worker;
+    std::mutex lock;
+    std::string error;
+    std::atomic<bool> live{true};
+    std::atomic<bool> posted{false};
+    ALooper* loop = nullptr;
+    AChoreographer* clock = nullptr;
+    Egl* egl = nullptr;
+    Gpu* gpu = nullptr;
+    int64_t count_at = 0, last_hud = 0;
+    int early = 0, pairs = 0, holds = 0, jumps = 0;
+    int last_pct = 0;
+    Sample shown{-1, -1, 1.f}, field{-1, -1, 0.f};
+    int real = 0, made = 0, sent = 0, calls = 0, planned = 0, out_w = 0, out_h = 0;
+    std::atomic<int> real_rate{0}, gen_rate{0}, out_rate{0}, hz{0};
+
+    void fail(const char* reason) {
+        std::lock_guard<std::mutex> guard(lock);
+        error = reason;
+        live = false;
+    }
+
+    static void tick(long now, void* data) {
+        Player* p = static_cast<Player*>(data);
+        if (!p->live) return;
+        // Request the next vsync before this frame can block in the graphics driver.
+        AChoreographer_postFrameCallback(p->clock, tick, p);
+        try {
+            p->present(now);
+        } catch (const std::exception& e) {
+            p->fail(e.what());
+        }
+    }
+
+    void present(int64_t now) {
+        float mode = mode_hz.load(std::memory_order_relaxed);
+        float panel = panel_hz.load(std::memory_order_relaxed);
+        if (mode > 0.f && (mode != applied || panel != physical)) {
+            const float rate = Timing::limit(mode);
+            timing.set_rate(mode, panel);
+            if (mode != applied) vote_rate(window, rate);
+            applied = mode;
+            physical = panel;
+            __android_log_print(ANDROID_LOG_DEBUG, "InterpPace", "Output target %.2f Hz, panel %.2f Hz", rate, panel);
+        }
+        ++calls;
+        bool due = timing.due(now);
+        int64_t jump, pause;
+        int extra;
+        int64_t held = gpu->poll(&jump, &pause, &extra);
+        if (held >= 0 && timing.hold(held)) ++holds;
+        if (pause >= 0 && timing.repeat(pause)) ++holds;
+        if (jump >= 0 && timing.stretch(jump, extra)) ++jumps;
+        if (timing.accept(gpu->latch())) {
+            gpu->copy_to(timing.push(now));
+            const int64_t id = timing.probe_id();
+            gpu->probe(id, timing.near_hold(id), timing.on_grid(), timing.wide_probe(), timing.stride_on());
+            ++real;
+        }
+        if (!due) return;
+        ++planned;
+        Sample frame = timing.at(now);
+        EGLint w = 0, h = 0;
+        if (!eglQuerySurface(egl->display, egl->surface, EGL_WIDTH, &w) ||
+                !eglQuerySurface(egl->display, egl->surface, EGL_HEIGHT, &h))
+            throw std::runtime_error("Output surface was lost");
+        int pct = scale.load(std::memory_order_relaxed);
+        bool changed = !(frame == shown) || w != out_w || h != out_h;
+        bool repaint = pct != last_pct || (pct && now - last_hud >= 250000000);
+        if (frame.newer >= 0 && (changed || repaint)) {
+            int a = int(frame.older % Timing::slots), b = int(frame.newer % Timing::slots);
+            bool generated = frame.older != frame.newer;
+            if (generated && !field.same_pair(frame)) {
+                if (gpu->finish(frame)) ++early;
+                ++pairs;
+                field = frame;
+            }
+            gpu->draw(a, b, frame.phase, w, h);
+            if (pct) {
+                if (!hud) hud.reset(new Hud(assets));
+                hud->draw(w, h, pct, out_rate.load(), now);
+            } else if (hud) hud.reset();
+            if (!eglSwapBuffers(egl->display, egl->surface))
+                throw std::runtime_error("Could not present a game frame");
+            last_hud = now;
+            last_pct = pct;
+            // BufferQueue can accept two swaps back to back. Their display scans are still distinct.
+            if (hud && changed) hud->stamp(now);
+            posted.store(true, std::memory_order_relaxed);
+            out_w = w;
+            out_h = h;
+            shown = frame;
+            if (changed) {
+                ++sent;
+                if (generated) ++made;
+            }
+        }
+        Sample next{frame.newer, timing.next(frame.newer), 0.f};
+        if (next.newer >= 0) gpu->prepare(next, timing.split());
+        if (!count_at) count_at = now;
+        if (now - count_at >= 1000000000LL) {
+            double sec = (now - count_at) / 1e9;
+            real_rate = std::lround(real / sec);
+            gen_rate = std::lround(made / sec);
+            out_rate = std::lround(sent / sec);
+            hz = std::lround(calls / sec);
+            __android_log_print(ANDROID_LOG_DEBUG, "InterpPace",
+                "%dx%d: %d callbacks, %ld scheduled, %d captured, %d generated, %d submitted per second, %d/%d motion pairs prepared early, %d holds bridged, %d large steps retimed",
+                out_w, out_h, hz.load(), std::lround(planned / sec), real_rate.load(),
+                gen_rate.load(), out_rate.load(), early, pairs, holds, jumps);
+            count_at = now;
+            early = pairs = holds = jumps = 0;
+            real = made = sent = calls = planned = 0;
+        }
+    }
+
+    void run() {
+        try {
+            {
+                std::lock_guard<std::mutex> guard(lock);
+                loop = ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
+            }
+            if (!loop) throw std::runtime_error("Cannot create render looper");
+            Egl ctx;
+            ctx.open(window);
+            Gpu engine(assets, source, width, height, game_fps);
+            egl = &ctx;
+            gpu = &engine;
+            clock = AChoreographer_getInstance();
+            if (!clock) throw std::runtime_error("Display vsync is unavailable");
+            AChoreographer_postFrameCallback(clock, tick, this);
+            while (live) {
+                if (ALooper_pollOnce(-1, nullptr, nullptr, nullptr) == ALOOPER_POLL_ERROR)
+                    fail("Render looper failed");
+            }
+            hud.reset();
+        } catch (const std::exception& e) {
+            fail(e.what());
+        }
+        std::lock_guard<std::mutex> guard(lock);
+        loop = nullptr;
+    }
+};
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_ge_nikka_interp_Player_open(JNIEnv* env, jclass, jobject res, jobject input, jobject output,
+                                 jint w, jint h, jint fps, jfloat target) {
+    auto assets = res ? AAssetManager_fromJava(env, res) : nullptr;
+    std::unique_ptr<ASurfaceTexture, decltype(&ASurfaceTexture_release)> source(
+            input ? ASurfaceTexture_fromSurfaceTexture(env, input) : nullptr, ASurfaceTexture_release);
+    std::unique_ptr<ANativeWindow, decltype(&ANativeWindow_release)> window(
+            output ? ANativeWindow_fromSurface(env, output) : nullptr, ANativeWindow_release);
+    if (!assets || !source || !window || w <= 0 || h <= 0 || (fps != 30 && fps != 60) ||
+            !(target >= 0.f && std::isfinite(target))) {
+        if (!env->ExceptionCheck())
+            env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), "Invalid render surface or rate");
+        return 0;
+    }
+    // AAssetManager_fromJava borrows the manager. The render thread also opens assets on later HUD toggles.
+    jobject ref = env->NewGlobalRef(res);
+    if (!ref) {
+        if (!env->ExceptionCheck())
+            env->ThrowNew(env->FindClass("java/lang/OutOfMemoryError"), "Could not retain render assets");
+        return 0;
+    }
+    try {
+        std::unique_ptr<Player> player(new Player(ref, assets, source.get(), window.get(), w, h, fps, target));
+        source.release();
+        window.release();
+        player->start();
+        return reinterpret_cast<jlong>(player.release());
+    } catch (const std::exception& e) {
+        env->DeleteGlobalRef(ref);
+        env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), e.what());
+        return 0;
+    }
+}
+
+extern "C" JNIEXPORT jobject JNICALL
+Java_ge_nikka_interp_Player_hudRect(JNIEnv* env, jclass, jint w, jint h, jint pct) {
+    Hud::Box box = Hud::bounds(w, h, pct);
+    jclass rect = env->FindClass("android/graphics/Rect");
+    if (!rect) return nullptr;
+    jmethodID init = env->GetMethodID(rect, "<init>", "(IIII)V");
+    if (!init) return nullptr;
+    return env->NewObject(rect, init, box.pad, box.pad, box.pad + box.w, box.pad + box.h);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_ge_nikka_interp_Player_rate(JNIEnv* env, jclass, jlong handle, jfloat hz) {
+    if (!(hz > 0.f && std::isfinite(hz))) {
+        env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), "Invalid output refresh rate");
+        return;
+    }
+    reinterpret_cast<Player*>(handle)->set_rate(hz);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_ge_nikka_interp_Player_panel(JNIEnv* env, jclass, jlong handle, jfloat hz) {
+    if (!(hz > 0.f && std::isfinite(hz))) {
+        env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), "Invalid panel refresh rate");
+        return;
+    }
+    reinterpret_cast<Player*>(handle)->set_panel(hz);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ge_nikka_interp_Player_issue(JNIEnv* env, jclass, jlong handle) {
+    std::string error = reinterpret_cast<Player*>(handle)->issue();
+    return error.empty() ? nullptr : env->NewStringUTF(error.c_str());
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_ge_nikka_interp_Player_shown(JNIEnv*, jclass, jlong handle) {
+    return reinterpret_cast<Player*>(handle)->visible();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_ge_nikka_interp_Player_overlay(JNIEnv* env, jclass, jlong handle, jint pct) {
+    if (pct < 0 || pct > 200) {
+        env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), "Invalid performance overlay");
+        return;
+    }
+    reinterpret_cast<Player*>(handle)->set_hud(pct);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ge_nikka_interp_Player_stats(JNIEnv* env, jclass, jlong handle) {
+    char buf[128];
+    reinterpret_cast<Player*>(handle)->stats(buf, sizeof(buf));
+    return env->NewStringUTF(buf);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_ge_nikka_interp_Player_close(JNIEnv* env, jclass, jlong handle) {
+    if (!handle) return;
+    Player* player = reinterpret_cast<Player*>(handle);
+    jobject ref = player->asset_ref;
+    delete player;
+    env->DeleteGlobalRef(ref);
+}

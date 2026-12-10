@@ -1,0 +1,52 @@
+#pragma once
+#include "timing.h"
+#include <android/asset_manager.h>
+#include <android/surface_texture.h>
+#include <GLES2/gl2.h>
+#include <cstdint>
+#include <memory>
+
+GLuint load_gl(AAssetManager* assets, const char* vertex, const char* frag);
+
+class Gpu {
+public:
+    Gpu(AAssetManager* assets, ASurfaceTexture* source, int width, int height, int fps = 60);
+    ~Gpu();
+    int64_t latch();
+    void copy_to(int slot);
+    void probe(int64_t frame, bool near = false, bool grid = false, bool wide = true, bool slow = false);
+    int64_t poll(int64_t* jump = nullptr, int64_t* pause = nullptr, int* extra = nullptr);
+    void coarse(int older, int newer);
+    void fine(int older, int newer);
+    void motion(int older, int newer);
+    void prepare(const Sample& pair, bool split);
+    bool finish(const Sample& pair);
+    void draw(int older, int newer, float phase, int out_w, int out_h);
+
+private:
+    struct Query;
+    std::unique_ptr<Query> query;
+    void stride(int64_t frame, bool grid);
+    void track(int64_t frame);
+    void bind_pair(int older, int newer, GLenum unit = GL_TEXTURE0) const;
+    void min_pass(int input, int output, int side, int out);
+    void pan_pass(int older, int newer);
+    void regional(int older, int newer);
+    void vectors(int older, int newer);
+    void edges();
+    Sample prepared{-1, -1, 0.f};
+    enum Stage { empty, pan_done, map_done, vec_done } stage = empty;
+    ASurfaceTexture* source;
+    int width, height, tiles_x, tiles_y, fine_w, fine_h, patch_w, patch_h;
+    int small_w, small_h, wide_w, wide_h, seed_w, seed_h, side_w, side_h;
+    enum { patch0 = Timing::slots, small0 = 2 * Timing::slots, rows = 3 * Timing::slots,
+           wide_map, field, dense, edge_map, surface, seeds, paths, detail, costs, groups, rough,
+           pan_map, thumb0, thumb1, anchor, trackrow, track0, external = track0 + Timing::slots };
+    GLuint copy, pack, reduce, camera[3], plane, minimum, search, wide, flow, refine, edge, show, blit, front = 0;
+    GLuint match = 0, sides = 0, support = 0;
+    GLuint tex[external + 1] = {}, fbo[external] = {};
+    GLint xform, blend_at, scan[3], min_side;
+    bool grid_pan = false;
+    bool tracks[Timing::slots] = {};
+    GLint use_track = -1;
+};

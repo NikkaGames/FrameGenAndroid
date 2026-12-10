@@ -1,0 +1,152 @@
+varying vec2 uv;
+uniform sampler2D older;
+uniform sampler2D newer;
+uniform sampler2D field;
+uniform vec2 pixel;
+uniform vec2 grid;
+const mediump vec3 luma = vec3(0.25, 0.5, 0.25);
+
+vec2 motion(vec2 rg) {
+    vec2 code = rg * 255.0 - 128.0;
+#ifdef LONG_PAIR
+    return readVec(code);
+#else
+    return code - 0.5 * clamp(code, -96.0, 96.0);
+#endif
+}
+
+float diff(mediump vec3 a, mediump vec3 b) {
+    return dot(abs(a - b), luma);
+}
+
+#ifdef LONG_PAIR
+uniform sampler2D paths;
+
+vec2 side(vec4 pair, bool older_side) {
+    return readVec((older_side ? pair.rg : pair.ba) * 255.0 - 128.0);
+}
+
+float support(vec2 v, out float bias) {
+    vec2 span = 0.5 * v * pixel;
+    vec2 a = v - side(texture2D(paths, uv - span), true);
+    vec2 b = v - side(texture2D(paths, uv + span), false);
+    vec2 fit = 1.0 / (1.0 + 0.040 * vec2(dot(a, a), dot(b, b)));
+    bias = fit.y / (fit.x + fit.y);
+    return 0.065 * min(fit.x, fit.y) + 0.024 * max(fit.x, fit.y);
+}
+
+float edge_err(vec2 move, out mediump vec3 color) {
+    vec2 d = 0.5 * move * pixel, p = uv - d, q = uv + d;
+    vec2 dx = vec2(3.75, 0.75) * pixel, dy = vec2(-0.75, 3.75) * pixel;
+    mediump vec3 a = texture2D(older, p).rgb, b = texture2D(newer, q).rgb;
+    mediump vec3 ax = texture2D(older, p + dx).rgb - a, bx = texture2D(newer, q + dx).rgb - b;
+    mediump vec3 ay = texture2D(older, p + dy).rgb - a, by = texture2D(newer, q + dy).rgb - b;
+    mediump vec3 miss = abs(ax - bx) + abs(ay - by);
+    mediump vec3 shared = 0.5 * (abs(ax) + abs(bx) + abs(ay) + abs(by) - miss);
+    color = 0.5 * (a + b);
+    return dot(0.60 * abs(a - b) + 0.16 * miss - 0.60 * shared, luma);
+}
+
+void offer(vec2 move, inout vec4 best, inout float rank) {
+    if (all(lessThan(abs(move - best.rg), vec2(0.65)))) return;
+    mediump vec3 color;
+    float bias;
+    float err = edge_err(move, color) - support(move, bias);
+    if (err + 0.002 < rank) {
+        rank = err;
+        best = vec4(move, dot(color, luma), bias);
+    }
+}
+#else
+void choose(vec4 local, vec2 span, mediump vec3 back, inout vec4 best, inout float rank) {
+    vec2 v = motion(local.rg);
+    if (all(lessThan(abs(v - best.rg), vec2(0.6)))) return;
+
+    vec2 d = 0.5 * v * pixel;
+    mediump vec3 a = texture2D(older, uv - d).rgb, b = texture2D(newer, uv + d).rgb;
+    float err = diff(a, b);
+    if (err < 0.10 && min(diff(a, back), diff(b, back)) > 0.055) {
+        // At a crossing, each endpoint should reveal the background when followed along its motion.
+        mediump vec3 oldBack = texture2D(newer, uv - d + span).rgb;
+        mediump vec3 newBack = texture2D(older, uv + d - span).rgb;
+        mediump vec3 da = a - oldBack, db = b - newBack;
+        float shared = dot(abs(da) + abs(db) - abs(da - db), 0.5 * luma);
+        float miss = min(diff(back, oldBack), diff(back, newBack));
+        if (shared > max(0.075, miss + err)) err -= 0.7 * min(0.30, shared - miss);
+    }
+    if (err + 0.01 < rank) {
+        rank = err;
+        best = vec4(v, local.ba);
+    }
+}
+#endif
+
+void main() {
+    vec4 fieldVal = texture2D(field, uv);
+    vec2 cell = floor(uv * grid - 0.5) + 0.5;
+    vec4 tl = texture2D(field, cell / grid);
+    vec4 tr = texture2D(field, (cell + vec2(1.0, 0.0)) / grid);
+    vec4 bl = texture2D(field, (cell + vec2(0.0, 1.0)) / grid);
+    vec4 br = texture2D(field, (cell + 1.0) / grid);
+#ifndef LONG_PAIR
+    if (all(equal(tl.rg, tr.rg)) && all(equal(tl.rg, bl.rg)) && all(equal(tl.rg, br.rg))) {
+        gl_FragColor = vec4(tl.rg, fieldVal.ba);
+        return;
+    }
+#endif
+    vec4 best = vec4(motion(fieldVal.rg), fieldVal.ba);
+#ifdef LONG_PAIR
+    vec2 base = best.rg, span = 0.5 * base * pixel;
+    if (max(abs(base.x), abs(base.y)) > 64.0) {
+        vec2 lo = min(min(tl.rg, tr.rg), min(bl.rg, br.rg));
+        vec2 hi = max(max(tl.rg, tr.rg), max(bl.rg, br.rg));
+        if (length(motion(hi) - motion(lo)) <= 2.0) {
+            gl_FragColor = vec4(fieldVal.rg, fieldVal.b, 0.5);
+            return;
+        }
+    }
+    vec2 left = side(texture2D(paths, uv - span), true), right = side(texture2D(paths, uv + span), false);
+    vec4 here = texture2D(paths, uv);
+    vec2 a = side(here, true), b = side(here, false);
+    if (all(equal(tl.rg, tr.rg)) && all(equal(tl.rg, bl.rg)) && all(equal(tl.rg, br.rg)) &&
+            max(max(length(base-left), length(base-right)), max(length(base-a), length(base-b))) < 1.5) {
+        gl_FragColor = vec4(tl.rg, fieldVal.b, 0.5);
+        return;
+    }
+    mediump vec3 color;
+    float bias;
+    float rank = edge_err(base, color) - support(base, bias);
+    best.ba = vec2(dot(color, luma), bias);
+    offer(motion(tl.rg), best, rank);
+    offer(motion(tr.rg), best, rank);
+    offer(motion(bl.rg), best, rank);
+    offer(motion(br.rg), best, rank);
+    offer(left, best, rank);
+    offer(right, best, rank);
+    offer(a, best, rank);
+    offer(b, best, rank);
+    if (rank > -0.062) {
+        for (int i = 0; i < 4; ++i) {
+            vec2 dir = i == 0 ? vec2(12.0, 0.0) : (i == 1 ? vec2(0.0, 12.0) :
+                      (i == 2 ? vec2(-12.0, 0.0) : vec2(0.0, -12.0)));
+            vec4 pair = texture2D(paths, uv + dir * pixel);
+            offer(side(pair, true), best, rank);
+            offer(side(pair, false), best, rank);
+        }
+    }
+    if (dot(left-right, left-right) < 45.0) offer(0.5 * (left + right), best, rank);
+    vec2 code = codeVec(best.rg);
+#else
+    vec2 span = best.rg * pixel;
+    mediump vec3 a = texture2D(older, uv - 0.5 * span).rgb;
+    mediump vec3 b = texture2D(newer, uv + 0.5 * span).rgb;
+    mediump vec3 back = 0.5 * (a + b);
+    float rank = diff(a, b);
+    choose(tl, span, back, best, rank);
+    choose(tr, span, back, best, rank);
+    choose(bl, span, back, best, rank);
+    choose(br, span, back, best, rank);
+    vec2 code = best.rg + clamp(best.rg, -48.0, 48.0);
+#endif
+    gl_FragColor = vec4((128.0 + code) / 255.0, best.ba);
+}

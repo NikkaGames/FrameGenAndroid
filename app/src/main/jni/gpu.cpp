@@ -1,0 +1,731 @@
+#include "gpu.h"
+#include <EGL/egl.h>
+#include <GLES2/gl2ext.h>
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <memory>
+#include <stdexcept>
+#include <string>
+
+namespace {
+const GLfloat quad[] = {-1, -1, 1, -1, -1, 1, 1, 1};
+// One search row per four-pixel vertical offset from -72 through +72.
+constexpr int row_count = 37;
+
+std::string read_src(AAssetManager* assets, const char* name) {
+    std::unique_ptr<AAsset, decltype(&AAsset_close)> file(
+        AAssetManager_open(assets, name, AASSET_MODE_BUFFER), AAsset_close);
+    if (!file) throw std::runtime_error(std::string("Missing shader ") + name);
+    auto bytes = static_cast<const char*>(AAsset_getBuffer(file.get()));
+    if (!bytes) throw std::runtime_error(std::string("Cannot read shader ") + name);
+    return std::string(bytes, AAsset_getLength(file.get()));
+}
+
+GLuint shader(GLenum type, const std::string& code) {
+    GLuint id = glCreateShader(type);
+    const char* text = code.c_str();
+    glShaderSource(id, 1, &text, nullptr);
+    glCompileShader(id);
+    GLint ok = 0;
+    glGetShaderiv(id, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char msg[1024] = {};
+        glGetShaderInfoLog(id, sizeof(msg), nullptr, msg);
+        throw std::runtime_error(std::string("Shader compile failed: ") + msg);
+    }
+    return id;
+}
+
+GLuint program(GLuint vert, const std::string& frag) {
+    GLuint fs = shader(GL_FRAGMENT_SHADER, frag);
+    GLuint prog = glCreateProgram();
+    glAttachShader(prog, vert);
+    glAttachShader(prog, fs);
+    glBindAttribLocation(prog, 0, "point");
+    glBindAttribLocation(prog, 1, "pos_uv");
+    glBindAttribLocation(prog, 2, "tint");
+    glLinkProgram(prog);
+    glDeleteShader(fs);
+    GLint ok = 0;
+    glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char msg[1024] = {};
+        glGetProgramInfoLog(prog, sizeof(msg), nullptr, msg);
+        throw std::runtime_error(std::string("Shader link failed: ") + msg);
+    }
+    return prog;
+}
+
+void bind_tex(GLenum target, GLuint id) {
+    glBindTexture(target, id);
+    glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+}
+}
+
+GLuint load_gl(AAssetManager* assets, const char* vertex, const char* frag) {
+    GLuint vert = shader(GL_VERTEX_SHADER, read_src(assets, vertex));
+    GLuint prog = program(vert, read_src(assets, frag));
+    glDeleteShader(vert);
+    return prog;
+}
+
+struct Gpu::Query {
+    PFNGLGENQUERIESEXTPROC gen = nullptr;
+    PFNGLDELETEQUERIESEXTPROC del = nullptr;
+    PFNGLBEGINQUERYEXTPROC begin = nullptr;
+    PFNGLENDQUERYEXTPROC end = nullptr;
+    PFNGLGETQUERYOBJECTUIVEXTPROC get = nullptr;
+    static constexpr int count = 4 * Timing::slots;
+    GLuint prog = 0, thumb[2] = {}, stride = 0, bands = 0, pause = 0, ids[count] = {};
+    GLuint travel = 0, vote = 0, tracks[2] = {};
+    GLint gate = -1, strong = -1;
+    bool tracking = false, grid = false;
+    int64_t serial[count], first = -1, last = -1;
+    uint8_t extras[count] = {};
+    int pending = 0;
+
+    Query(AAssetManager* assets, GLuint vert, bool slow, int w, int h) {
+        std::fill_n(serial, count, -1);
+        const char* ver = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+        const bool core = ver && std::strstr(ver, "OpenGL ES 3.");
+        const char* ext = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+        if (!core && (!ext || !std::strstr(ext, "GL_EXT_occlusion_query_boolean"))) return;
+        gen = reinterpret_cast<decltype(gen)>(eglGetProcAddress(core ? "glGenQueries" : "glGenQueriesEXT"));
+        del = reinterpret_cast<decltype(del)>(eglGetProcAddress(core ? "glDeleteQueries" : "glDeleteQueriesEXT"));
+        begin = reinterpret_cast<decltype(begin)>(eglGetProcAddress(core ? "glBeginQuery" : "glBeginQueryEXT"));
+        end = reinterpret_cast<decltype(end)>(eglGetProcAddress(core ? "glEndQuery" : "glEndQueryEXT"));
+        get = reinterpret_cast<decltype(get)>(eglGetProcAddress(core ? "glGetQueryObjectuiv" : "glGetQueryObjectuivEXT"));
+        if (!gen || !del || !begin || !end || !get) return;
+        prog = program(vert, read_src(assets, "hold.frag"));
+        bands = program(vert, read_src(assets, "bands.frag"));
+        if (slow) {
+            const std::string src = read_src(assets, "track.frag");
+            tracks[0] = program(vert, "#define TRACK_ROW\n" + src);
+            tracks[1] = program(vert, src);
+            for (GLuint pass : tracks) {
+                glUseProgram(pass);
+                glUniform1i(glGetUniformLocation(pass, "older"), 0);
+                glUniform1i(glGetUniformLocation(pass, "newer"), 1);
+                glUniform1i(glGetUniformLocation(pass, "rows"), 2);
+                glUniform2f(glGetUniformLocation(pass, "pixel"), 1.f / 160, float(w) / (160 * h));
+            }
+        }
+        travel = program(vert, read_src(assets, "travel.frag"));
+        for (GLuint pass : {prog, bands}) {
+            glUseProgram(pass);
+            glUniform1i(glGetUniformLocation(pass, "start"), 0);
+            glUniform1i(glGetUniformLocation(pass, "prior"), 1);
+            glUniform1i(glGetUniformLocation(pass, "older"), 2);
+            glUniform1i(glGetUniformLocation(pass, "newer"), 3);
+        }
+        glUseProgram(prog);
+        gate = glGetUniformLocation(prog, "gate");
+        glUniform2f(gate, 0.25f, 0.70f);
+        const std::string shader = read_src(assets, "thumb.frag");
+        thumb[0] = program(vert, "#define FINE_TIME\n" + shader);
+        thumb[1] = program(vert, shader);
+        for (GLuint pass : thumb) {
+            glUseProgram(pass);
+            glUniform1i(glGetUniformLocation(pass, "source"), 0);
+            glUniform1i(glGetUniformLocation(pass, "prior"), 1);
+        }
+        glUseProgram(travel);
+        glUniform1i(glGetUniformLocation(travel, "history"), 0);
+        glUniform1i(glGetUniformLocation(travel, "prior"), 1);
+        glUniform1i(glGetUniformLocation(travel, "first"), 2);
+        glUniform1i(glGetUniformLocation(travel, "middle"), 3);
+        glUniform1i(glGetUniformLocation(travel, "last"), 4);
+        stride = program(vert, read_src(assets, "stride.frag"));
+        glUseProgram(stride);
+        glUniform1i(glGetUniformLocation(stride, "history"), 0);
+        pause = program(vert, read_src(assets, "pause.frag"));
+        glUseProgram(pause);
+        glUniform1i(glGetUniformLocation(pause, "bands"), 4);
+        vote = program(vert, read_src(assets, "vote.frag"));
+        glUseProgram(vote);
+        glUniform1i(glGetUniformLocation(vote, "regions"), 4);
+        strong = glGetUniformLocation(vote, "strong");
+        gen(count, ids);
+    }
+
+    void submit(int slot, int64_t id, int extra = 0) {
+        begin(GL_ANY_SAMPLES_PASSED_EXT, ids[slot]);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        end(GL_ANY_SAMPLES_PASSED_EXT);
+        serial[slot] = id;
+        extras[slot] = extra;
+        ++pending;
+    }
+
+    ~Query() {
+        if (prog) {
+            del(count, ids);
+            glDeleteProgram(vote);
+            for (GLuint pass : tracks) if (pass) glDeleteProgram(pass);
+            glDeleteProgram(travel);
+            glDeleteProgram(pause);
+            glDeleteProgram(bands);
+            glDeleteProgram(stride);
+            for (GLuint pass : thumb) glDeleteProgram(pass);
+            glDeleteProgram(prog);
+        }
+    }
+};
+
+Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
+    : source(input), width(w), height(h), tiles_x((w + 17) / 18), tiles_y((h + 17) / 18),
+      fine_w((w + 11) / 12), fine_h((h + 11) / 12),
+      patch_w((w + 3) / 4), patch_h((h + 3) / 4), small_w((w + 7) / 8), small_h((h + 7) / 8),
+      wide_w((w + 79) / 80), wide_h((h + 79) / 80), seed_w((w + 15) / 16), seed_h((h + 15) / 16),
+      side_w((w + 6) / 7), side_h((h + 6) / 7) {
+    GLuint vert = shader(GL_VERTEX_SHADER, read_src(assets, "quad.vert"));
+    copy = program(vert, read_src(assets, "copy.frag"));
+    pack = program(vert, read_src(assets, "patch.frag"));
+    reduce = program(vert, read_src(assets, "reduce.frag"));
+    const std::string range = (fps == 30 ? "#define LONG_PAIR\n" : "") + read_src(assets, "motion.glsl");
+    auto motion_src = [&](const char* name) { return range + read_src(assets, name); };
+    const std::string cam_src = motion_src("camera.frag");
+    camera[0] = program(vert, cam_src);
+    camera[1] = program(vert, "#define PAN_GRID\n" + cam_src);
+    camera[2] = fps == 30 ? program(vert, "#define TRACK_CAM\n#define PAN_GRID\n" + cam_src) : 0;
+    plane = program(vert, motion_src("plane.frag"));
+    minimum = program(vert, read_src(assets, "minimum.frag"));
+    search = program(vert, motion_src("search.frag"));
+    wide = program(vert, motion_src("wide.frag"));
+    flow = program(vert, motion_src("flow.frag"));
+    refine = program(vert, motion_src("refine.frag"));
+    edge = program(vert, motion_src("edge.frag"));
+    show = program(vert, "#define WARP_PASS\n" + motion_src("show.frag"));
+    if (fps == 30) {
+        match = program(vert, motion_src("match.frag"));
+        sides = program(vert, motion_src("sides.frag"));
+        support = program(vert, motion_src("detail.frag"));
+        front = program(vert, motion_src("front.frag"));
+        for (GLuint pass : {match, sides, support}) {
+            glUseProgram(pass);
+            glUniform1i(glGetUniformLocation(pass, "older"), 0);
+            glUniform1i(glGetUniformLocation(pass, "newer"), 1);
+            glUniform2f(glGetUniformLocation(pass, "pixel"), 1.f / w, 1.f / h);
+        }
+        glUseProgram(match);
+        glUniform1i(glGetUniformLocation(match, "camera"), 2);
+        glUniform1i(glGetUniformLocation(match, "coarse"), 3);
+        glUseProgram(sides);
+        glUniform1i(glGetUniformLocation(sides, "seeds"), 2);
+        glUniform1i(glGetUniformLocation(sides, "field"), 3);
+        glUniform1i(glGetUniformLocation(sides, "camera"), 4);
+        glUniform2f(glGetUniformLocation(sides, "cells"), seed_w, seed_h);
+        glUseProgram(support);
+        glUniform1i(glGetUniformLocation(support, "field"), 2);
+        glUniform1i(glGetUniformLocation(support, "camera"), 3);
+        glUseProgram(front);
+        glUniform1i(glGetUniformLocation(front, "paths"), 3);
+        glUniform1i(glGetUniformLocation(front, "detail"), 4);
+        glUniform2f(glGetUniformLocation(front, "pixel"), 1.f / w, 1.f / h);
+    }
+    blit = program(vert, read_src(assets, "blit.frag"));
+    query.reset(new Query(assets, vert, fps == 30, w, h));
+    glDeleteShader(vert);
+    glUseProgram(blit);
+    glUniform1i(glGetUniformLocation(blit, "source"), 0);
+    xform = glGetUniformLocation(copy, "xform");
+    blend_at = glGetUniformLocation(show, "phase");
+    glUseProgram(copy);
+    glUniform1i(glGetUniformLocation(copy, "source"), 0);
+    glUseProgram(pack);
+    glUniform1i(glGetUniformLocation(pack, "source"), 0);
+    glUniform2f(glGetUniformLocation(pack, "pixel"), 1.f / w, 1.f / h);
+    glUseProgram(reduce);
+    glUniform1i(glGetUniformLocation(reduce, "source"), 0);
+    glUniform2f(glGetUniformLocation(reduce, "delta"), 1.f / patch_w, 1.f / patch_h);
+    for (GLuint prog : {camera[0], camera[1], plane, search, flow, refine, edge, show}) {
+        glUseProgram(prog);
+        glUniform1i(glGetUniformLocation(prog, "older"), 0);
+        glUniform1i(glGetUniformLocation(prog, "newer"), 1);
+        glUniform2f(glGetUniformLocation(prog, "pixel"), 1.f / w, 1.f / h);
+    }
+    glUniform1i(glGetUniformLocation(show, "flow"), 2);
+    glUniform1i(glGetUniformLocation(show, "front"), 3);
+    glUniform2f(glGetUniformLocation(show, "grid"), patch_w, patch_h);
+    glUseProgram(edge);
+    glUniform1i(glGetUniformLocation(edge, "field"), 2);
+    if (sides) glUniform1i(glGetUniformLocation(edge, "paths"), 3);
+    glUniform2f(glGetUniformLocation(edge, "grid"), fine_w, fine_h);
+    glUseProgram(refine);
+    glUniform1i(glGetUniformLocation(refine, "field"), 2);
+    glUniform1i(glGetUniformLocation(refine, "pan"), 5);
+    glUniform2f(glGetUniformLocation(refine, "grid"), tiles_x, tiles_y);
+    glUseProgram(plane);
+    use_track = glGetUniformLocation(plane, "tracked");
+    glUniform1i(glGetUniformLocation(plane, "tracks"), 4);
+    glUniform1i(glGetUniformLocation(plane, "pan"), 5);
+    glUniform1i(glGetUniformLocation(plane, "colorA"), 2);
+    glUniform1i(glGetUniformLocation(plane, "colorB"), 3);
+    for (int i = 0; i < (fps == 30 ? 3 : 2); ++i) {
+        glUseProgram(camera[i]);
+        if (i == 2) {
+            glUniform1i(glGetUniformLocation(camera[i], "older"), 0);
+            glUniform1i(glGetUniformLocation(camera[i], "newer"), 1);
+            glUniform1i(glGetUniformLocation(camera[i], "tracks"), 3);
+            glUniform2f(glGetUniformLocation(camera[i], "pixel"), 1.f / w, 1.f / h);
+        }
+        scan[i] = glGetUniformLocation(camera[i], "scan");
+        glUniform1i(glGetUniformLocation(camera[i], "prior"), 2);
+    }
+    glUseProgram(minimum);
+    min_side = glGetUniformLocation(minimum, "side");
+    glUniform1i(glGetUniformLocation(minimum, "source"), 0);
+    glUseProgram(search);
+    glUniform1i(glGetUniformLocation(search, "colorA"), 2);
+    glUniform1i(glGetUniformLocation(search, "colorB"), 3);
+    glUniform1i(glGetUniformLocation(search, "history"), 4);
+    glUniform1i(glGetUniformLocation(search, "pan"), 5);
+    glUniform2f(glGetUniformLocation(search, "cell"), 1.f / wide_w, 1.f / wide_h);
+    glUseProgram(wide);
+    glUniform1i(glGetUniformLocation(wide, "rows"), 0);
+    glUniform1i(glGetUniformLocation(wide, "colorA"), 2);
+    glUniform1i(glGetUniformLocation(wide, "colorB"), 3);
+    glUniform2f(glGetUniformLocation(wide, "pixel"), 1.f / w, 1.f / h);
+    glUniform1f(glGetUniformLocation(wide, "lane"), 1.f / (row_count * wide_w));
+    glUseProgram(flow);
+    glUniform1i(glGetUniformLocation(flow, "colorA"), 2);
+    glUniform1i(glGetUniformLocation(flow, "colorB"), 3);
+    glUniform1i(glGetUniformLocation(flow, "coarse"), 4);
+    glUniform1i(glGetUniformLocation(flow, "pan"), 5);
+    glUniform2f(glGetUniformLocation(flow, "cell"), 1.f / wide_w, 1.f / wide_h);
+    glGenTextures(external + 1, tex);
+    glGenFramebuffers(external, fbo);
+    for (int i = 0; i < external; ++i) {
+        bind_tex(GL_TEXTURE_2D, tex[i]);
+        int tw = i < patch0 ? w : patch_w, th = i < patch0 ? h : patch_h;
+        if (i >= small0) { tw = small_w; th = small_h; }
+        if (i == rows || i == wide_map) {
+            tw = i == rows ? row_count * wide_w : wide_w;
+            th = wide_h;
+            // These are candidate vectors. Averaging adjacent candidates can erase a correct match.
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        }
+        if (i == field) { tw = tiles_x; th = tiles_y; }
+        if (i == dense) { tw = fine_w; th = fine_h; }
+        if (i == edge_map) { tw = patch_w; th = patch_h; }
+        if (i == surface) { tw = (w + 55) / 56; th = (h + 55) / 56; }
+        if (i == seeds || i == paths || i == detail) {
+            if (!sides) continue;
+            tw = i == seeds ? seed_w : (i == paths ? side_w : patch_w);
+            th = i == seeds ? seed_h : (i == paths ? side_h : patch_h);
+        }
+        if (i >= costs) {
+            tw = th = i == costs ? 73 : (i == groups ? 9 : 1);
+            if (i == thumb0 || i == thumb1) { tw = 64; th = 32; }
+            if (i >= trackrow && fps == 30) { tw = i == trackrow ? 132 : 12; th = 6; }
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        }
+        if (i == anchor && front) {
+            tw = small_w; th = small_h;
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        }
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo[i]);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex[i], 0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+            throw std::runtime_error("Incomplete GPU frame buffer");
+    }
+    glDisable(GL_DITHER); // The motion texture encodes zero with an exact RGBA8 value.
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo[wide_map]);
+    glClearColor(128.f / 255.f, 128.f / 255.f, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo[pan_map]);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
+    glClearColor(0, 0, 0, 1);
+    if (glGetError() != GL_NO_ERROR) throw std::runtime_error("GPU setup failed");
+    if (ASurfaceTexture_attachToGLContext(source, tex[external]) != 0)
+        throw std::runtime_error("Could not attach the game texture");
+    bind_tex(GL_TEXTURE_EXTERNAL_OES, tex[external]);
+}
+
+Gpu::~Gpu() {
+    for (GLuint pass : {match, sides, support, front}) if (pass) glDeleteProgram(pass);
+    if (camera[2]) glDeleteProgram(camera[2]);
+    ASurfaceTexture_detachFromGLContext(source); // Detach deletes the external texture.
+    glDeleteFramebuffers(external, fbo);
+    glDeleteTextures(external, tex);
+    for (GLuint prog : {copy, pack, reduce, camera[0], camera[1], plane, minimum, search, wide, flow, refine, edge, show, blit}) glDeleteProgram(prog);
+}
+
+int64_t Gpu::latch() {
+    glActiveTexture(GL_TEXTURE0);
+    if (ASurfaceTexture_updateTexImage(source) != 0) throw std::runtime_error("Game surface was lost");
+    return ASurfaceTexture_getTimestamp(source);
+}
+
+void Gpu::copy_to(int slot) {
+    tracks[slot] = tracks[(slot + 1) % Timing::slots] = false;
+    glActiveTexture(GL_TEXTURE0);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo[slot]);
+    glViewport(0, 0, width, height);
+    glUseProgram(copy);
+    GLfloat matrix[16];
+    ASurfaceTexture_getTransformMatrix(source, matrix);
+    glUniformMatrix4fv(xform, 1, GL_FALSE, matrix);
+    glBindTexture(GL_TEXTURE_EXTERNAL_OES, tex[external]);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo[patch0 + slot]);
+    glViewport(0, 0, patch_w, patch_h);
+    glUseProgram(pack);
+    glBindTexture(GL_TEXTURE_2D, tex[slot]);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo[small0 + slot]);
+    glViewport(0, 0, small_w, small_h);
+    glUseProgram(reduce);
+    glBindTexture(GL_TEXTURE_2D, tex[patch0 + slot]);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+void Gpu::bind_pair(int older, int newer, GLenum unit) const {
+    glActiveTexture(unit);
+    glBindTexture(GL_TEXTURE_2D, tex[older]);
+    glActiveTexture(unit + 1);
+    glBindTexture(GL_TEXTURE_2D, tex[newer]);
+}
+
+void Gpu::track(int64_t frame) {
+    const int slot = int(frame % Timing::slots);
+    bind_pair(small0 + int((frame - 1) % Timing::slots), small0 + slot);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo[trackrow]);
+    glViewport(0, 0, 132, 6);
+    glUseProgram(query->tracks[0]);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo[track0 + slot]);
+    glViewport(0, 0, 12, 6);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, tex[trackrow]);
+    tracks[slot] = true;
+    glUseProgram(query->tracks[1]);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+void Gpu::stride(int64_t frame, bool grid) {
+    const int slot = int(frame % Timing::slots);
+    const int dst = thumb0 + int(frame % 2), back = thumb0 + int((frame + 1) % 2);
+    if (frame != query->last + 1 || grid != query->grid) query->first = frame;
+    query->last = frame;
+    query->grid = grid;
+    if (!grid) track(frame);
+    const int w = grid ? 24 : 64, h = grid ? 12 : 32;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo[dst]);
+    glViewport(0, 0, w, h);
+    glUseProgram(query->thumb[grid]);
+    bind_pair(small0 + slot, back);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    const int full = Timing::slots + slot, half = 3 * Timing::slots + slot;
+    if (frame < query->first + 3 || query->serial[full] >= 0 || (!grid && query->serial[half] >= 0)) return;
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, tex[dst]);
+    if (!grid) {
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo[groups]);
+        glViewport(0, 0, 4, 3);
+        bind_pair(track0 + int((frame - 2) % Timing::slots), track0 + int((frame - 1) % Timing::slots), GL_TEXTURE2);
+        glActiveTexture(GL_TEXTURE4);
+        glBindTexture(GL_TEXTURE_2D, tex[track0 + slot]);
+        glUseProgram(query->travel);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        glActiveTexture(GL_TEXTURE4);
+        glBindTexture(GL_TEXTURE_2D, tex[groups]);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo[rough]);
+    glViewport(0, 0, 1, 1);
+    glUseProgram(grid ? query->stride : query->vote);
+    if (!grid) {
+        glUniform1f(query->strong, 0.f);
+        query->submit(half, frame - 1, 1);
+        glUniform1f(query->strong, 1.f);
+    }
+    query->submit(full, frame - 1, grid ? 0 : 2);
+}
+
+void Gpu::probe(int64_t frame, bool near, bool grid, bool wide, bool slow) {
+    grid_pan = grid && frame >= 3;
+    if (frame < 3 || !query->prog) return;
+    if (grid || slow) stride(frame, grid && !slow);
+    const int slot = int(frame % Timing::slots), cell = 2 * Timing::slots + slot;
+    const bool local = query->serial[cell] < 0;
+    const bool broad = wide && query->serial[slot] < 0;
+    if (!local && !broad) return;
+    bind_pair(small0 + int((frame - 3) % Timing::slots), small0 + int((frame - 2) % Timing::slots));
+    bind_pair(small0 + int((frame - 1) % Timing::slots), small0 + slot, GL_TEXTURE2);
+    // Both attachments are scratch space between coarse searches.
+    if (local) {
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo[groups]);
+        glViewport(0, 0, 4, 9);
+        glUseProgram(query->bands);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo[rough]);
+    glViewport(0, 0, 1, 1);
+    if (local) {
+        glActiveTexture(GL_TEXTURE4);
+        glBindTexture(GL_TEXTURE_2D, tex[groups]);
+        glUseProgram(query->pause);
+        query->submit(cell, frame - 1);
+    }
+    if (!broad) return;
+    glUseProgram(query->prog);
+    if (near != query->tracking) {
+        // Only a predicted repeat can use the lower spatial agreement threshold.
+        glUniform2f(query->gate, near ? 0.60f : 0.25f, near ? 0.60f : 0.70f);
+        query->tracking = near;
+    }
+    query->submit(slot, frame);
+}
+
+int64_t Gpu::poll(int64_t* jump, int64_t* pause, int* extra) {
+    if (jump) *jump = -1;
+    if (pause) *pause = -1;
+    if (extra) *extra = 0;
+    if (!query->pending) return -1;
+    int64_t held = -1;
+    for (int i = 0; i < Query::count; ++i) {
+        if (query->serial[i] < 0) continue;
+        GLuint ready = 0, result = 0;
+        query->get(query->ids[i], GL_QUERY_RESULT_AVAILABLE_EXT, &ready);
+        if (!ready) continue;
+        query->get(query->ids[i], GL_QUERY_RESULT_EXT, &result);
+        if (result && i < Timing::slots) held = std::max(held, query->serial[i]);
+        if (result && (i / Timing::slots == 1 || i / Timing::slots == 3) && jump && query->serial[i] > *jump) {
+            *jump = query->serial[i];
+            if (extra) *extra = query->extras[i];
+        }
+        if (result && i / Timing::slots == 2 && pause) *pause = std::max(*pause, query->serial[i]);
+        query->serial[i] = -1;
+        --query->pending;
+    }
+    return held;
+}
+
+void Gpu::min_pass(int input, int output, int side, int out) {
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo[output]);
+    glViewport(0, 0, out, out);
+    glUseProgram(minimum);
+    glUniform1f(min_side, side);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, tex[input]);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+void Gpu::motion(int older, int newer) {
+    coarse(older, newer);
+    fine(older, newer);
+}
+
+void Gpu::coarse(int older, int newer) {
+    pan_pass(older, newer);
+    regional(older, newer);
+}
+
+void Gpu::pan_pass(int older, int newer) {
+    const bool tracked = tracks[newer] && newer == (older + 1) % Timing::slots;
+    const int method = tracked ? 2 : int(grid_pan);
+    const int side = tracked ? 9 : 73;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo[tracked ? groups : costs]);
+    glViewport(0, 0, side, side);
+    glUseProgram(camera[method]);
+    glUniform2f(scan[method], 2.f, 36.f);
+    bind_pair(older, newer);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, tex[pan_map]);
+    if (tracked) {
+        glActiveTexture(GL_TEXTURE3);
+        glBindTexture(GL_TEXTURE_2D, tex[track0 + newer]);
+    }
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    if (!tracked) min_pass(costs, groups, 73, 9);
+    min_pass(groups, rough, 9, 1);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo[groups]);
+    glViewport(0, 0, 9, 9);
+    const int detail = int(tracked || grid_pan);
+    glUseProgram(camera[detail]);
+    glUniform2f(scan[detail], 0.5f, 4.f);
+    bind_pair(older, newer);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, tex[rough]);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    min_pass(groups, pan_map, 9, 1);
+}
+
+void Gpu::regional(int older, int newer) {
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo[surface]);
+    glViewport(0, 0, (width + 55) / 56, (height + 55) / 56);
+    glUseProgram(plane);
+    if (use_track >= 0) {
+        glUniform1f(use_track, tracks[newer] && newer == (older + 1) % Timing::slots ? 1.f : 0.f);
+        glActiveTexture(GL_TEXTURE4);
+        glBindTexture(GL_TEXTURE_2D, tex[track0 + newer]);
+    }
+    bind_pair(patch0 + older, patch0 + newer);
+    bind_pair(older, newer, GL_TEXTURE2);
+    glActiveTexture(GL_TEXTURE5);
+    glBindTexture(GL_TEXTURE_2D, tex[pan_map]);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo[rows]);
+    glViewport(0, 0, row_count * wide_w, wide_h);
+    glUseProgram(search);
+    bind_pair(small0 + older, small0 + newer);
+    bind_pair(older, newer, GL_TEXTURE2);
+    glActiveTexture(GL_TEXTURE4);
+    glBindTexture(GL_TEXTURE_2D, tex[wide_map]);
+    glActiveTexture(GL_TEXTURE5);
+    glBindTexture(GL_TEXTURE_2D, tex[surface]);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo[wide_map]);
+    glViewport(0, 0, wide_w, wide_h);
+    glUseProgram(wide);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, tex[rows]);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    if (match) {
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo[seeds]);
+        glViewport(0, 0, seed_w, seed_h);
+        glUseProgram(match);
+        bind_pair(patch0 + older, patch0 + newer);
+        bind_pair(surface, wide_map, GL_TEXTURE2);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+}
+
+void Gpu::fine(int older, int newer) {
+    vectors(older, newer);
+    edges();
+}
+
+void Gpu::vectors(int older, int newer) {
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo[field]);
+    glViewport(0, 0, tiles_x, tiles_y);
+    glUseProgram(flow);
+    bind_pair(patch0 + older, patch0 + newer);
+    bind_pair(older, newer, GL_TEXTURE2);
+    glActiveTexture(GL_TEXTURE4);
+    glBindTexture(GL_TEXTURE_2D, tex[wide_map]);
+    glActiveTexture(GL_TEXTURE5);
+    glBindTexture(GL_TEXTURE_2D, tex[surface]);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo[dense]);
+    glViewport(0, 0, fine_w, fine_h);
+    glUseProgram(refine);
+    bind_pair(older, newer);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, tex[field]);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    if (sides) {
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo[paths]);
+        glViewport(0, 0, side_w, side_h);
+        glUseProgram(sides);
+        bind_pair(seeds, dense, GL_TEXTURE2);
+        glActiveTexture(GL_TEXTURE4);
+        glBindTexture(GL_TEXTURE_2D, tex[surface]);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo[detail]);
+        glViewport(0, 0, patch_w, patch_h);
+        glUseProgram(support);
+        bind_pair(paths, surface, GL_TEXTURE2);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+}
+
+void Gpu::edges() {
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo[edge_map]);
+    glViewport(0, 0, patch_w, patch_h);
+    glUseProgram(edge);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, tex[dense]);
+    if (sides) {
+        glActiveTexture(GL_TEXTURE3);
+        glBindTexture(GL_TEXTURE_2D, tex[paths]);
+    }
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    if (front) {
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo[anchor]);
+        glViewport(0, 0, small_w, small_h);
+        glUseProgram(front);
+        glActiveTexture(GL_TEXTURE4);
+        glBindTexture(GL_TEXTURE_2D, tex[detail]);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+}
+
+void Gpu::prepare(const Sample& pair, bool split) {
+    const int a = int(pair.older % Timing::slots), b = int(pair.newer % Timing::slots);
+    if (!prepared.same_pair(pair)) {
+        prepared = pair;
+        if (split) {
+            pan_pass(a, b);
+            stage = pan_done;
+        } else {
+            coarse(a, b);
+            stage = map_done;
+        }
+    } else if (split && stage == pan_done) {
+        regional(a, b);
+        stage = map_done;
+    } else if (split && stage == map_done) {
+        // Playback still owns edge_map and anchor until finish() publishes the next pair.
+        vectors(a, b);
+        stage = vec_done;
+    } else return;
+    glFlush();
+}
+
+bool Gpu::finish(const Sample& pair) {
+    const int a = int(pair.older % Timing::slots), b = int(pair.newer % Timing::slots);
+    const bool ready = prepared.same_pair(pair);
+    if (!ready) motion(a, b);
+    else {
+        if (stage == pan_done) regional(a, b);
+        if (stage == vec_done) {
+            bind_pair(a, b);
+            glActiveTexture(GL_TEXTURE2);
+            edges();
+        } else fine(a, b);
+    }
+    prepared.newer = -1;
+    stage = empty;
+    return ready;
+}
+
+void Gpu::draw(int older, int newer, float phase, int out_w, int out_h) {
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    float scale = std::min(float(out_w) / width, float(out_h) / height);
+    int w = std::lround(width * scale), h = std::lround(height * scale);
+    glViewport((out_w - w) / 2, (out_h - h) / 2, w, h);
+    if (older == newer || phase <= 0.f || phase >= 1.f) {
+        glUseProgram(blit);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, tex[phase <= 0.f ? older : newer]);
+    } else {
+        glUseProgram(show);
+        glUniform1f(blend_at, phase);
+        bind_pair(older, newer);
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, tex[edge_map]);
+        if (front) {
+            glActiveTexture(GL_TEXTURE3);
+            glBindTexture(GL_TEXTURE_2D, tex[anchor]);
+        }
+    }
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
