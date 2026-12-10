@@ -14,7 +14,8 @@ const GLfloat quad[] = {-1, -1, 1, -1, -1, 1, 1, 1};
 constexpr int row_count = 37;
 
 int map_side(int side, int edge, int fps) {
-    const int limit = Timing::long_gap(fps) ? 1280 : 960;
+    // Keep direct shading at the two capped capture sizes. Large captures share a 960 px analysis grid.
+    const int limit = Timing::long_gap(fps) && edge <= 1280 ? 1280 : 960;
     // Motion vectors use analysis pixels. Preserve their screen-space range on native-resolution captures.
     if (edge <= limit) return side;
     return std::max(1, int(std::lround(side * (float(limit) / edge))));
@@ -212,9 +213,18 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
     const bool slow = Timing::long_gap(fps);
     const bool native_map = w > 1.2f * map_w || h > 1.2f * map_h;
     const std::string warp = !slow && native_map ? "#define WARP_PASS\n#define SHORT_MAP\n" : "#define WARP_PASS\n";
-    show = program(vert, warp + motion_src("show.frag"));
+    GLint vert_tex = 0, all_tex = 0;
+    if (slow && native_map) {
+        glGetIntegerv(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, &vert_tex);
+        glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &all_tex);
+    }
+    // The longest fragment program uses eight samplers. The vertex camera lookup counts separately.
+    const bool pair_map = vert_tex > 0 && all_tex >= 9;
+    GLuint guide_vs = pair_map ? shader(GL_VERTEX_SHADER, range + read_src(assets, "guide.vert")) : vert;
+    const std::string view_def = pair_map ? "#define PAIR_VIEW\n" : "";
+    show = program(guide_vs, view_def + warp + motion_src("show.frag"));
     if (native_map) {
-        resolve = program(vert, "#define WARP_PASS\n" + motion_src(slow ? "resolve.frag" : "sample.frag"));
+        resolve = program(guide_vs, view_def + "#define WARP_PASS\n" + motion_src(slow ? "resolve.frag" : "sample.frag"));
         glUseProgram(resolve);
         glUniform1i(glGetUniformLocation(resolve, "older"), 0);
         glUniform1i(glGetUniformLocation(resolve, "newer"), 1);
@@ -226,6 +236,12 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
         glUniform2f(glGetUniformLocation(resolve, "texel"), 1.f / w, 1.f / h);
         glUniform2f(glGetUniformLocation(resolve, "guide_px"), 1.f / guide_w, 1.f / guide_h);
         fine_at = glGetUniformLocation(resolve, "phase");
+        if (pair_map) {
+            glUniform1i(glGetUniformLocation(resolve, "camera"), 6);
+            glUseProgram(show);
+            view_at = glGetUniformLocation(show, "map_pass");
+            glDeleteShader(guide_vs);
+        }
     }
     if (slow) {
         const std::string pose_src = read_src(assets, "project.frag");
@@ -965,35 +981,9 @@ bool Gpu::finish(const Sample& pair) {
 
 void Gpu::draw(int older, int newer, float phase, int out_w, int out_h) {
     const bool real = older == newer || phase <= 0.f || phase >= 1.f;
-    if (curve && !real) {
-        // Camera motion varies smoothly across the image. Evaluate its phase correction on the pose grid.
-        glBindFramebuffer(GL_FRAMEBUFFER, fbo[arc_map]);
-        glViewport(0, 0, 96, 32);
-        glUseProgram(curve);
-        glUniform1f(arc_at, phase);
-        glActiveTexture(GL_TEXTURE7);
-        glBindTexture(GL_TEXTURE_2D, tex[last_pose]);
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    }
-    if (has_mask && !real) {
-        glBindFramebuffer(GL_FRAMEBUFFER, fbo[mixture]);
-        glViewport(0, 0, matte_w, matte_h);
-        glUseProgram(blend);
-        glUniform1f(phase_at, phase);
-        bind_pair(older, newer);
-        glActiveTexture(GL_TEXTURE2);
-        glBindTexture(GL_TEXTURE_2D, tex[edge_map]);
-        glActiveTexture(GL_TEXTURE3);
-        glBindTexture(GL_TEXTURE_2D, tex[anchor]);
-        bind_pair(last_mat, last_reg, GL_TEXTURE4);
-        glActiveTexture(GL_TEXTURE6);
-        glBindTexture(GL_TEXTURE_2D, tex[last_pan]);
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    }
     float scale = std::min(float(out_w) / width, float(out_h) / height);
     int w = std::lround(width * scale), h = std::lround(height * scale);
     const bool guided = resolve && !real && (w > 1.2f * map_w || h > 1.2f * map_h);
-    const bool cache_mid = guided && !front;
     auto screen = [&]() {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glClear(GL_COLOR_BUFFER_BIT);
@@ -1007,30 +997,61 @@ void Gpu::draw(int older, int newer, float phase, int out_w, int out_h) {
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         return;
     }
-    bind_pair(older, newer);
-    if (!cache_mid || !mid_ok) {
+    auto compose = [&](float at, int pass) {
+        if (curve) {
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo[arc_map]);
+            glViewport(0, 0, 96, 32);
+            glUseProgram(curve);
+            glUniform1f(arc_at, at);
+            glActiveTexture(GL_TEXTURE7);
+            glBindTexture(GL_TEXTURE_2D, tex[last_pose]);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        }
+        bind_pair(older, newer);
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, tex[edge_map]);
+        if (front) {
+            glActiveTexture(GL_TEXTURE3);
+            glBindTexture(GL_TEXTURE_2D, tex[anchor]);
+            glActiveTexture(GL_TEXTURE6);
+            glBindTexture(GL_TEXTURE_2D, tex[last_pan]);
+            glActiveTexture(GL_TEXTURE7);
+            glBindTexture(GL_TEXTURE_2D, tex[arc_map]);
+        }
+        if (has_mask) {
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo[mixture]);
+            glViewport(0, 0, matte_w, matte_h);
+            glUseProgram(blend);
+            glUniform1f(phase_at, at);
+            bind_pair(last_mat, last_reg, GL_TEXTURE4);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        }
         if (guided) {
             glBindFramebuffer(GL_FRAMEBUFFER, fbo[guide]);
             glViewport(0, 0, guide_w, guide_h);
         } else screen();
         glUseProgram(show);
-        glUniform1f(blend_at, cache_mid ? 0.5f : phase);
-        glActiveTexture(GL_TEXTURE2);
-        glBindTexture(GL_TEXTURE_2D, tex[edge_map]);
+        glUniform1f(blend_at, at);
         if (front) {
-            glActiveTexture(GL_TEXTURE7);
-            glBindTexture(GL_TEXTURE_2D, tex[arc_map]);
-            glActiveTexture(GL_TEXTURE3);
-            glBindTexture(GL_TEXTURE_2D, tex[anchor]);
             glActiveTexture(GL_TEXTURE4);
             glBindTexture(GL_TEXTURE_2D, tex[mixture]);
         }
         glUniform1i(use_mask, has_mask ? 1 : 0);
         glUniform1i(guide_on, guided ? 1 : 0);
+        glUniform1i(view_at, pass);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-        if (!guided) return;
-        mid_ok = cache_mid;
+    };
+    if (!guided) {
+        compose(phase, 0);
+        return;
     }
+    // A pan keeps its midpoint guide. For independent motion, write visibility at the actual output phase.
+    if (!mid_ok && (!front || view_at >= 0)) {
+        compose(0.5f, 1);
+        mid_ok = true;
+    }
+    if (front) compose(phase, view_at >= 0 ? 2 : 0);
+    else bind_pair(older, newer);
     screen();
     glUseProgram(resolve);
     glUniform1f(fine_at, phase);

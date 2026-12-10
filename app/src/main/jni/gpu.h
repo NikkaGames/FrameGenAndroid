@@ -53,7 +53,7 @@ private:
     GLuint resolve = 0;
     GLuint corners = 0, view_row = 0, view_vec = 0;
     GLuint survey = 0, smooth = 0, expose = 0, gather = 0, segment = 0, blend = 0;
-    GLint use_mask = -1, phase_at = -1, arc_at = -1, fine_at = -1, guide_on = -1;
+    GLint use_mask = -1, phase_at = -1, arc_at = -1, fine_at = -1, guide_on = -1, view_at = -1;
     uint64_t sequence = 0, serial[Timing::slots] = {};
     int64_t stamp = 0, stamps[Timing::slots] = {};
     struct History {

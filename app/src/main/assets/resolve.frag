@@ -5,7 +5,62 @@ uniform vec2 pixel, texel, guide_px;
 uniform float phase;
 const mediump vec3 luma = vec3(0.25, 0.5, 0.25);
 
+#ifdef PAIR_VIEW
+varying float pan_view;
+vec2 move_uv(vec4 cell) {
+    vec4 code = floor(cell * 255.0 + 0.5);
+    vec2 low = vec2(floor(code.a / 16.0), mod(code.a, 16.0));
+    return (16.0 * code.rg + low - 2048.0) * (0.25 * pixel);
+}
+
+void pan_out() {
+    vec2 mid = uv + (0.5 - phase) * move_uv(texture2D(guide, uv));
+    vec4 cell = texture2D(guide, mid);
+    vec2 v = move_uv(cell), p = uv - phase * v, q = p + v;
+    vec2 at = vec2(0.5 * clamp(uv.x, 0.5 / 48.0, 1.0 - 0.5 / 48.0), uv.y);
+    vec2 cam = pose_uv(pose, at), bend = pose_uv(pose, at + vec2(0.5, 0.0));
+    vec2 cp = uv + bend - phase * cam, cq = cp + cam;
+    bool curved = cell.b > 0.5;
+    if (curved) { p = cp; q = cq; }
+    mediump vec3 a = texture2D(older, p).rgb, b = texture2D(newer, q).rgb;
+    mediump float err = dot(abs(a - b), luma);
+    vec2 margin = 0.5 * texel;
+    // A midpoint cell can belong to the foreground while its output pixel has moved onto the background.
+    if (!curved && err > 0.035 && any(greaterThan(abs(cam - v), pixel)) &&
+        all(greaterThanEqual(min(cp, cq), margin)) && all(lessThanEqual(max(cp, cq), 1.0 - margin))) {
+        mediump vec3 ca = texture2D(older, cp).rgb, cb = texture2D(newer, cq).rgb;
+        mediump float next = dot(abs(ca - cb), luma);
+        if (next + 0.012 < err) {
+            a = ca; b = cb; p = cp; q = cq; err = next;
+        }
+    }
+    float bias = (mod(floor(cell.b * 255.0 + 0.5), 128.0) / 127.0 - 0.5) * smoothstep(0.008, 0.045, err);
+    float w = phase + 2.0 * min(phase, 1.0 - phase) * bias;
+    bool left = all(greaterThanEqual(p, margin)) && all(lessThanEqual(p, 1.0 - margin));
+    bool right = all(greaterThanEqual(q, margin)) && all(lessThanEqual(q, 1.0 - margin));
+    if (left != right) w = right ? 1.0 : 0.0;
+    mediump vec3 ra = texture2D(older, uv).rgb, rb = texture2D(newer, uv).rgb;
+    mediump float still = dot(abs(ra - rb), luma);
+    bool pin = !left && !right;
+#ifdef GL_OES_standard_derivatives
+    float la = dot(ra, luma), lb = dot(rb, luma);
+    vec2 sa = vec2(dFdx(la), dFdy(la)), sb = vec2(dFdx(lb), dFdy(lb));
+    vec2 edge = 0.5 * (abs(sa) + abs(sb) - abs(sa - sb));
+    pin = pin || (still < 0.050 && max(edge.x, edge.y) > 0.017 + 2.0 * still);
+#else
+    pin = pin || fixed_rgb(older, newer, uv, texel, ra, rb, false);
+#endif
+    gl_FragColor = vec4(pin ? mix(ra, rb, phase) : mix(a, b, w), 1.0);
+}
+#endif
+
 void main() {
+#ifdef PAIR_VIEW
+    if (pan_view > 0.5) {
+        pan_out();
+        return;
+    }
+#endif
     vec2 cell = uv / guide_px - 0.5;
     vec2 at = (floor(cell) + 0.5) * guide_px, f = fract(cell);
     vec4 a0 = texture2D(guide, at), a1 = texture2D(guide, at + vec2(guide_px.x, 0.0));

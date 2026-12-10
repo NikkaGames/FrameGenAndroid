@@ -45,8 +45,16 @@ void tryCell(vec2 cell, inout vec4 field, inout mediump vec3 a, inout mediump ve
     }
 }
 
+#ifdef PAIR_VIEW
+varying float pan_view;
+vec2 local_v;
+#endif
+
 vec4 compose(mediump vec3 rgb, mediump vec4 layer, float model, float weight, float fg_mix, vec2 move) {
 #ifdef LONG_PAIR
+#ifdef PAIR_VIEW
+    local_v = move;
+#endif
     // Five-bit source weights share the guide alpha channel with the dominant motion model.
     if (layer.a > 0.80) { model = front_id; weight = fg_mix; }
     else if (layer.a > 0.12) model = mixed_id;
@@ -375,13 +383,19 @@ vec4 recover(vec3 base, mediump vec3 raw_a, mediump vec3 raw_b, vec4 mass, bool 
 #endif
 
 #ifdef LONG_PAIR
-void fit_rgb(vec3 target, vec3 a, vec3 b, float model, inout float label, inout vec3 residual, inout float cost) {
+struct Fit {
+    vec2 move;
+    vec3 gap;
+    float model, weight, cost;
+};
+
+void fit_rgb(vec3 target, vec3 a, vec3 b, vec2 move, float model, float steps, inout Fit fit) {
     vec3 delta = b - a;
     float w = clamp(dot(target - a, delta) / max(0.0001, dot(delta, delta)), 0.0, 1.0);
-    w = floor(w * 31.0 + 0.5);
-    vec3 gap = target - mix(a, b, w / 31.0);
+    w = floor(w * steps + 0.5) / steps;
+    vec3 gap = target - mix(a, b, w);
     float err = dot(abs(gap), vec3(0.25, 0.5, 0.25)) + 0.065 * diff(a, b);
-    if (err < cost) { cost = err; label = model * 32.0 + w; residual = gap; }
+    if (err < fit.cost) fit = Fit(move, gap, model, w, err);
 }
 
 vec4 encode_rgb(vec4 base, vec3 raw_a, vec3 raw_b) {
@@ -389,24 +403,47 @@ vec4 encode_rgb(vec4 base, vec3 raw_a, vec3 raw_b) {
     float model = floor(code / 32.0), w = mod(code, 32.0) / 31.0;
     vec4 at = guide_uv(flow, front, pose, uv, pixel, phase, model);
     vec3 a = texture2D(older, at.xy).rgb, b = texture2D(newer, at.zw).rgb;
-    vec3 residual = base.rgb - mix(a, b, w);
-    float cost = dot(abs(residual), vec3(0.25, 0.5, 0.25)) + 0.065 * diff(a, b);
-    if (model == mixed_id || cost > 0.035) {
-        if (model == mixed_id) { model = flow_id; code = 32.0 + mod(code, 32.0); }
-        fit_rgb(base.rgb, a, b, model, code, residual, cost);
-        fit_rgb(base.rgb, raw_a, raw_b, fixed_id, code, residual, cost);
-        if (cost > 0.025 && model != pose_id) {
-            at = guide_uv(flow, front, pose, uv, pixel, phase, pose_id);
-            fit_rgb(base.rgb, texture2D(older, at.xy).rgb, texture2D(newer, at.zw).rgb, pose_id, code, residual, cost);
+    vec3 gap = base.rgb - mix(a, b, w);
+    Fit fit = Fit((at.zw - at.xy) / pixel, gap, model, w,
+                  dot(abs(gap), vec3(0.25, 0.5, 0.25)) + 0.065 * diff(a, b));
+#ifdef PAIR_VIEW
+    bool pan = pan_view > 0.5;
+#else
+    const bool pan = false;
+#endif
+    float steps = pan ? 127.0 : 31.0;
+    if (model == mixed_id || fit.cost > (pan ? 0.012 : 0.035)) {
+        if (model == mixed_id) { model = flow_id; fit.model = flow_id; }
+        if (!pan) fit_rgb(base.rgb, a, b, fit.move, model, steps, fit);
+        fit_rgb(base.rgb, raw_a, raw_b, vec2(0.0), fixed_id, steps, fit);
+#ifdef PAIR_VIEW
+        if (pan) {
+            vec2 half_uv = 0.5 * local_v * pixel;
+            fit_rgb(base.rgb, texture2D(older, uv - half_uv).rgb, texture2D(newer, uv + half_uv).rgb,
+                    local_v, flow_id, steps, fit);
         }
-        if (cost > 0.025 && model != front_id && texture2D(front, uv).a > 0.08) {
+#endif
+        if (fit.cost > (pan ? 0.012 : 0.025) && model != pose_id) {
+            at = guide_uv(flow, front, pose, uv, pixel, phase, pose_id);
+            fit_rgb(base.rgb, texture2D(older, at.xy).rgb, texture2D(newer, at.zw).rgb,
+                    (at.zw - at.xy) / pixel, pose_id, steps, fit);
+        }
+        if (fit.cost > (pan ? 0.015 : 0.025) && model != front_id && texture2D(front, uv).a > 0.08) {
             at = guide_uv(flow, front, pose, uv, pixel, phase, front_id);
-            fit_rgb(base.rgb, texture2D(older, at.xy).rgb, texture2D(newer, at.zw).rgb, front_id, code, residual, cost);
+            fit_rgb(base.rgb, texture2D(older, at.xy).rgb, texture2D(newer, at.zw).rgb,
+                    (at.zw - at.xy) / pixel, front_id, steps, fit);
         }
     }
-    // Disoccluded pixels with no matching observation retain the composed colour.
-    if (cost > 0.032) return vec4(base.rgb, 1.0);
-    return vec4((128.0 + 127.0 * residual) / 255.0, code / 255.0);
+#ifdef PAIR_VIEW
+    if (pan) {
+        // Two signed 12-bit axes retain quarter-pixel motion on the analysis grid.
+        vec2 bits = floor(clamp(2048.0 + 4.0 * fit.move, 0.0, 4095.0) + 0.5);
+        return vec4(floor(bits / 16.0), floor(127.0 * fit.weight + 0.5) + (fit.model == pose_id ? 128.0 : 0.0),
+                    dot(mod(bits, 16.0), vec2(16.0, 1.0))) / 255.0;
+    }
+#endif
+    if (fit.cost > 0.032) return vec4(base.rgb, 1.0);
+    return vec4((128.0 + 127.0 * fit.gap) / 255.0, (32.0 * fit.model + floor(31.0 * fit.weight + 0.5)) / 255.0);
 }
 #endif
 
