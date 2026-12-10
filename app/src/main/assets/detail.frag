@@ -24,6 +24,15 @@ float support(sampler2D src, sampler2D dst, vec2 v, vec2 pan, float dir) {
     vec2 miss = v - decode(dir > 0.0 ? other.ba : other.rg);
     float agree = 0.36 + 0.64 / (1.0 + 0.010 * dot(miss, miss));
     float gap = diff(a, texture2D(dst, at).rgb);
+    if (length(pan) < 8.0 && gap + 0.018 < diff(a, b)) {
+        // A moving surface can reveal textured scenery with as much contrast as the surface itself.
+        vec2 x = vec2(3.0, 1.0) * pixel, y = vec2(-1.0, 3.0) * pixel;
+        float patch = 0.5 * gap
+                    + 0.25 * (diff(texture2D(src, uv + x).rgb, texture2D(dst, at + x).rgb)
+                            + diff(texture2D(src, uv + y).rgb, texture2D(dst, at + y).rgb));
+        float track = smoothstep(0.010, 0.080, diff(a, b) - 1.5 * patch);
+        detail = max(detail, track * (1.0 - smoothstep(0.018, 0.075, patch)));
+    }
     return moving * detail * agree * (1.0 - 0.56 * smoothstep(0.034, 0.15, gap));
 }
 

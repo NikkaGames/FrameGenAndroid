@@ -1,8 +1,13 @@
 varying vec2 uv;
-uniform sampler2D paths, detail;
+uniform sampler2D paths, detail, object;
 uniform vec2 pixel;
 
 void main() {
+    vec4 patch = texture2D(object, uv);
+    if (patch.b > 0.45) {
+        gl_FragColor = vec4(patch.rgb, smoothstep(0.12, 0.65, patch.b));
+        return;
+    }
     vec2 sum = vec2(0.0);
     float mass = 0.0, peak = 0.0;
     for (int y = -2; y <= 2; ++y) {
@@ -24,5 +29,9 @@ void main() {
     float cover = smoothstep(0.27, 1.85, mass) * smoothstep(0.13, 0.48, peak);
     // Normalize after bilinear sampling so an empty neighbor cannot pull a silhouette toward zero motion.
     float trust = min(1.0, mass);
+    if (patch.b > max(0.17, 0.45 * cover)) {
+        gl_FragColor = vec4(patch.rgb, smoothstep(0.12, 0.65, patch.b));
+        return;
+    }
     gl_FragColor = vec4((128.0 + codeVec(v) * trust) / 255.0, trust, cover);
 }

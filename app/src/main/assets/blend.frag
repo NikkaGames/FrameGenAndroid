@@ -2,6 +2,7 @@ varying vec2 uv;
 uniform vec2 pixel;
 uniform float phase;
 uniform sampler2D older, newer, field, region, matte, camera;
+uniform sampler2D front;
 
 vec2 unpack(vec2 rg) { return readVec(255.0 * rg - 128.0); }
 float diff(vec3 a, vec3 b) { return dot(abs(a - b), vec3(0.25, 0.5, 0.25)); }
@@ -14,9 +15,33 @@ bool outside(vec2 a, vec2 b) {
     return any(lessThan(min(a, b), 0.5 * pixel)) || any(greaterThan(max(a, b), 1.0 - 0.5 * pixel));
 }
 
+vec2 front_v(vec4 layer) {
+    return readVec((255.0 * layer.rg - 128.0) / max(0.025, layer.b));
+}
+
+vec4 cross_fg(vec2 cam) {
+    vec4 layer = texture2D(front, uv);
+    if (layer.a < 0.12 || layer.b < 0.025) return vec4(0.0);
+    layer = texture2D(front, uv + (0.5 - phase) * front_v(layer) * pixel);
+    vec2 v = front_v(layer);
+    if (layer.a < 0.12 || length(v - cam) < 3.0) return vec4(0.0);
+    vec2 p = uv - phase * v * pixel, q = uv + (1.0 - phase) * v * pixel;
+    vec2 fg = vec2(texture2D(matte, p).r, texture2D(matte, q).g);
+    if (outside(p, p)) fg.x = 0.0;
+    if (outside(q, q)) fg.y = 0.0;
+    vec2 a = uv - phase * cam * pixel, b = uv + (1.0 - phase) * cam * pixel;
+    vec2 occ = vec2(texture2D(matte, a).r, texture2D(matte, b).g);
+    float cover = smoothstep(0.13, 0.65, mix(min(fg.x, fg.y), max(fg.x, fg.y), 0.55));
+    float bg = clamp(phase + 0.95 * (occ.x - occ.y), 0.0, 1.0);
+    float pick = clamp(phase + 0.95 * (fg.y - fg.x), 0.0, 1.0);
+    float trust = layer.a * smoothstep(0.18, 0.72, max(max(fg.x, fg.y), abs(occ.x - occ.y)));
+    return trust * vec4((1.0 - cover) * bg, cover * pick, cover, 1.0);
+}
+
 vec4 weights() {
     vec2 cam = unpack(texture2D(camera, uv).rg);
     float speed = length(cam);
+    if (speed <= 14.0) return cross_fg(cam);
     if (speed < 24.0) return vec4(0.0);
     cam = center(camera, cam);
     vec2 p = uv - phase * cam * pixel, q = uv + (1.0 - phase) * cam * pixel;

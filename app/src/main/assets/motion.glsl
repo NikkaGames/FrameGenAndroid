@@ -7,11 +7,60 @@ mediump vec2 colorKey(mediump vec3 rgb) {
     return vec2(dot(rgb, vec3(0.25, 0.5, 0.25)), 0.5 + 0.5 * (rgb.r - rgb.b));
 }
 
+#ifdef WARP_PASS
+const float fixed_id = 0.0, flow_id = 1.0, pose_id = 2.0, front_id = 3.0, mixed_id = 4.0;
+#endif
+
 #ifdef LONG_PAIR
+#if defined(WARP_PASS) && defined(GL_OES_standard_derivatives)
+// The second difference of three bilinear samples gives the Catmull-Rom correction along one texel axis.
+mediump vec3 edge_rgb(sampler2D src, vec2 at, vec2 texel, vec2 axis, mediump vec3 rgb) {
+    float f = dot(fract(at / texel - 0.5), axis);
+    vec2 step_uv = axis * texel;
+    mediump vec3 sides = texture2D(src, at - step_uv).rgb + texture2D(src, at + step_uv).rgb;
+    return clamp(rgb + 0.5 * f * (1.0 - f) * (2.0 * rgb - sides), 0.0, 1.0);
+}
+#endif
+
 vec2 pose_uv(highp sampler2D map, vec2 at) {
     vec4 pair = texture2D(map, at) * 255.0;
     return (pair.rb * 256.0 + pair.ga - 32768.0) / 32768.0;
 }
+
+#ifdef WARP_PASS
+// A persistent stroke can stay visible in front of a changing background.
+bool fixed_rgb(sampler2D older, sampler2D newer, vec2 uv, vec2 texel, mediump vec3 a, mediump vec3 b, bool swept) {
+    const mediump vec3 lum = vec3(0.25, 0.5, 0.25);
+    mediump float stay = dot(abs(a - b), lum);
+    if (stay >= 0.050) return false;
+    vec2 x = vec2(2.0, 1.0) * texel, y = vec2(-1.0, 2.0) * texel;
+    mediump vec3 ax = texture2D(older, uv + x).rgb, ay = texture2D(older, uv + y).rgb;
+    mediump vec3 bx = texture2D(newer, uv + x).rgb, by = texture2D(newer, uv + y).rgb;
+    mediump vec2 drift = vec2(dot(abs(ax - bx), lum), dot(abs(ay - by), lum));
+    mediump vec2 edge = vec2(dot(abs(a - ax), lum), dot(abs(a - ay), lum));
+    if (!swept && stay < 0.010) {
+        mediump vec2 fit = edge - 5.0 * drift;
+        float cut = 0.025 + 2.0 * stay;
+        if ((drift.x < 0.009 && fit.x > cut) || (drift.y < 0.009 && fit.y > cut) ||
+            (stay < 0.005 && max(drift.x, drift.y) < 0.006 && max(edge.x, edge.y) > 0.004)) return true;
+    }
+    if (swept) {
+        mediump vec3 cx = a - ax, nx = b - bx, cy = a - ay, ny = b - by;
+        mediump vec2 shared = 0.5 * vec2(dot(abs(cx) + abs(nx) - abs(cx - nx), lum),
+                                         dot(abs(cy) + abs(ny) - abs(cy - ny), lum));
+        if ((drift.x > 0.037 && shared.x > 0.060 + 2.0 * stay) ||
+            (drift.y > 0.037 && shared.y > 0.060 + 2.0 * stay)) return true;
+    }
+    bool along_x = edge.x > edge.y;
+    vec2 axis = along_x ? x : y;
+    mediump vec3 left = a - texture2D(older, uv - axis).rgb, right = a - (along_x ? ax : ay);
+    mediump vec3 next_l = b - texture2D(newer, uv - axis).rgb, next_r = b - (along_x ? bx : by);
+    mediump vec3 low = min(min(left, right), min(next_l, next_r));
+    mediump vec3 high = max(max(left, right), max(next_l, next_r));
+    return dot(max(low, 0.0) + max(-high, 0.0), lum) > 0.060 + 2.0 * stay;
+}
+
+#endif
 
 // Spend the most RGBA8 codes on short motions. Long camera moves still fit in one byte per axis.
 vec2 readVec(vec2 code) {
@@ -20,6 +69,26 @@ vec2 readVec(vec2 code) {
                + 2.0 * clamp(a - 80.0, 0.0, 20.0) + 4.0 * clamp(a - 100.0, 0.0, 12.0)
                + 8.0 * clamp(a - 112.0, 0.0, 8.0) + 24.0 * max(a - 120.0, 0.0));
 }
+#ifdef WARP_PASS
+vec2 guide_v(sampler2D map, vec2 uv, vec2 pixel, float phase, bool weighted) {
+    vec4 cell = texture2D(map, uv);
+    vec2 v = readVec((255.0 * cell.rg - 128.0) / (weighted ? max(0.025, cell.b) : 1.0)) * pixel;
+    cell = texture2D(map, uv + (0.5 - phase) * v);
+    return readVec((255.0 * cell.rg - 128.0) / (weighted ? max(0.025, cell.b) : 1.0)) * pixel;
+}
+
+vec4 guide_uv(sampler2D flow, sampler2D front, highp sampler2D pose, vec2 uv, vec2 pixel, float phase, float model) {
+    vec2 v = vec2(0.0), bend = vec2(0.0);
+    if (model == pose_id) {
+        vec2 at = vec2(0.5 * clamp(uv.x, 0.5 / 48.0, 1.0 - 0.5 / 48.0), uv.y);
+        v = pose_uv(pose, at); bend = pose_uv(pose, at + vec2(0.5, 0.0));
+    } else if (model == front_id) v = guide_v(front, uv, pixel, phase, true);
+    else if (model != fixed_id) v = guide_v(flow, uv, pixel, phase, false);
+    vec2 p = uv + bend - phase * v;
+    return vec4(p, p + v);
+}
+#endif
+
 vec2 codeVec(vec2 move) {
     vec2 a = abs(move);
     return sign(move) * (2.0 * min(a, 24.0) + clamp(a - 24.0, 0.0, 32.0)

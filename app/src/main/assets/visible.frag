@@ -46,11 +46,27 @@ float hidden(sampler2D src, sampler2D dst, vec2 flow, vec2 cam, float side) {
     return smoothstep(0.012, 0.071, error) * (1.0 - 0.42 * smoothstep(0.060, 0.160, local));
 }
 
+float moving(sampler2D src, sampler2D dst, vec2 v, vec2 cam, vec2 past) {
+    vec2 x = vec2(3.0, 1.0) * pixel, y = vec2(-1.0, 3.0) * pixel;
+    Patch p = Patch(texture2D(src, uv).rgb, texture2D(src, uv + x).rgb, texture2D(src, uv + y).rgb);
+    float stayed = loss(dst, p, uv + cam * pixel, x, y);
+    if (stayed < 0.022) return 0.0;
+    float track = loss(dst, p, uv + v * pixel, x, y);
+    float earlier = loss(before, p, uv - past * pixel, x, y);
+    // The preceding observation distinguishes revealed scenery from a newly occupied surface.
+    float changed = smoothstep(0.010, 0.094, earlier - 0.18 * stayed);
+    return smoothstep(0.014, 0.095, stayed - track) * (0.24 + 0.76 * changed);
+}
+
 void main() {
     vec4 scene = texture2D(pan, uv);
     vec2 cam = decode(scene.rg);
     if (length(cam) <= 14.0) {
-        gl_FragColor = vec4(0.0);
+        vec2 prev = decode(texture2D(prior, uv).rg);
+        vec4 pair = texture2D(paths, uv);
+        vec2 fg = vec2(moving(older, newer, decode(pair.rg), cam, prev),
+                       moving(newer, older, -decode(pair.ba), -cam, cam + prev));
+        gl_FragColor = vec4(0.0, 0.0, fg);
         return;
     }
     vec4 pair = texture2D(paths, uv);

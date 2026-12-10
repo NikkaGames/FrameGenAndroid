@@ -308,7 +308,7 @@ public:
         return id < last ? id + 1 : -1;
     }
 
-    Sample at(int64_t now) {
+    Sample at(int64_t now, bool mix_ok = true) {
         if (last < 0) return {-1, -1, 1.f};
         if (now == last_tick) now += view_off;
         const int64_t step = std::max(scan, output);
@@ -316,7 +316,7 @@ public:
         const int64_t snap = use_pts || repeats ? 1000 : std::min<int64_t>(1000000, step / 6);
         const int64_t elapsed = now - play_at;
         play_at = now;
-        if (!can_mix() || (!repeats && step >= period * 0.98 && span <= step + snap)) {
+        if (!mix_ok || !can_mix() || (!repeats && step >= period * 0.98 && span <= step + snap)) {
             played = pts[last % slots];
             prime = use_pts;
             return {last, last, 1.f};

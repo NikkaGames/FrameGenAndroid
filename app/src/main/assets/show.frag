@@ -6,6 +6,7 @@ uniform sampler2D flow;
 uniform sampler2D front;
 uniform highp sampler2D pose;
 uniform vec2 texel;
+uniform bool guide_out;
 #else
 #define texel pixel
 #endif
@@ -26,10 +27,17 @@ void tryCell(vec2 cell, inout vec4 field, inout mediump vec3 a, inout mediump ve
     vec4 sampleVec = texture2D(flow, (cell + 0.5) / grid);
     vec2 cand = motion(sampleVec.rg);
     if (all(lessThan(abs(cand - field.rg), vec2(0.5)))) return;
-    mediump vec3 ca = texture2D(older, uv - phase * cand * pixel).rgb;
-    mediump vec3 cb = texture2D(newer, uv + (1.0 - phase) * cand * pixel).rgb;
+    vec2 p = uv - phase * cand * pixel, q = uv + (1.0 - phase) * cand * pixel;
+    if (any(lessThan(min(p, q), 0.5 * texel)) || any(greaterThan(max(p, q), 1.0 - 0.5 * texel))) return;
+    mediump vec3 ca = texture2D(older, p).rgb;
+    mediump vec3 cb = texture2D(newer, q).rgb;
     mediump float cost = diff(ca, cb);
     if (cost + 0.008 < error) {
+        // An isolated colour match can pull a letter stroke or a glove onto the wall behind it.
+        vec2 dx = vec2(2.0, 1.0) * pixel, dy = vec2(-1.0, 2.0) * pixel;
+        float patch = diff(texture2D(older, p + dx).rgb, texture2D(newer, q + dx).rgb)
+                    + diff(texture2D(older, p + dy).rgb, texture2D(newer, q + dy).rgb);
+        if (0.5 * patch > error + 0.018) return;
         field = vec4(cand, sampleVec.ba);
         a = ca;
         b = cb;
@@ -37,25 +45,21 @@ void tryCell(vec2 cell, inout vec4 field, inout mediump vec3 a, inout mediump ve
     }
 }
 
-#if defined(LONG_PAIR) && defined(GL_OES_standard_derivatives)
-// The second difference of three bilinear samples gives the Catmull-Rom correction along one texel axis.
-mediump vec3 edge_rgb(sampler2D src, vec2 at, vec2 axis, mediump vec3 rgb) {
-    float f = dot(fract(at / texel - 0.5), axis);
-    vec2 step_uv = axis * texel;
-    mediump vec3 sides = texture2D(src, at - step_uv).rgb + texture2D(src, at + step_uv).rgb;
-    return clamp(rgb + 0.5 * f * (1.0 - f) * (2.0 * rgb - sides), 0.0, 1.0);
-}
-#endif
-
-vec4 compose(mediump vec3 rgb, mediump vec4 layer) {
+vec4 compose(mediump vec3 rgb, mediump vec4 layer, float model, float weight, float fg_mix) {
 #ifdef LONG_PAIR
-    return vec4(mix(rgb, layer.rgb, layer.a), 1.0);
+    // Five-bit source weights share the guide alpha channel with the dominant motion model.
+    if (layer.a > 0.80) { model = front_id; weight = fg_mix; }
+    else if (layer.a > 0.12) model = mixed_id;
+    float code = (32.0 * model + floor(31.0 * weight + 0.5)) / 255.0;
+    return vec4(mix(rgb, layer.rgb, layer.a), guide_out ? code : 1.0);
 #else
     return vec4(rgb, 1.0);
 #endif
 }
 
-vec4 shade(mediump vec3 rawA, mediump vec3 rawB) {
+vec4 shade(mediump vec3 rawA, mediump vec3 rawB, out bool swept) {
+    float model = flow_id, fg_mix = phase;
+    swept = false;
     // The flow field is centred halfway between the two real frames.
     vec2 mid = uv;
     vec4 field = texture2D(flow, uv);
@@ -73,14 +77,10 @@ vec4 shade(mediump vec3 rawA, mediump vec3 rawB) {
     mediump float error = diff(a, b);
 #ifdef LONG_PAIR
     // At depth boundaries the filtered tile field can fall between the weapon and the camera motion.
-    vec2 turn = pose_uv(pose, uv);
+    vec2 map_uv = vec2(0.5 * clamp(uv.x, 0.5 / 48.0, 1.0 - 0.5 / 48.0), uv.y);
+    vec2 turn = pose_uv(pose, map_uv);
     if (length(turn / pixel) > 8.0) {
-        vec2 center = uv + (0.5 - phase) * turn;
-        turn = pose_uv(pose, center);
-        // A rotating camera traces a curve in screen space. Estimate its acceleration along the measured flow.
-        vec2 bend = phase * (1.0 - phase) *
-                    (pose_uv(pose, center + 0.25 * turn) - pose_uv(pose, center - 0.25 * turn));
-        turn = pose_uv(pose, uv + bend + (0.5 - phase) * turn);
+        vec2 bend = pose_uv(pose, map_uv + vec2(0.5, 0.0));
         vec2 cp = uv + bend - phase * turn, cq = uv + bend + (1.0 - phase) * turn;
         mediump vec3 ca = texture2D(older, cp).rgb, cb = texture2D(newer, cq).rgb;
         mediump float gap = diff(ca, cb);
@@ -95,6 +95,7 @@ vec4 shade(mediump vec3 rawA, mediump vec3 rawB) {
                 pivot += bend;
                 mid = uv + bend + (0.5 - phase) * turn;
                 field = vec4(turn / pixel, colorKey(mix(ca, cb, phase)));
+                model = pose_id;
                 direct = false;
                 error = gap;
             }
@@ -162,14 +163,23 @@ vec4 shade(mediump vec3 rawA, mediump vec3 rawB) {
         float one = abs(2.0 * w - 1.0) * smoothstep(0.012, 0.10, mix(ca, cb, w) - gap * min(w, 1.0 - w));
         float cover = layer.a * max(both, one * mix(0.24, 1.0, fit));
         cover = max(cover, smoothstep(0.04, 0.75, layer.a) * smoothstep(0.008, 0.080, shared));
+        if (length(turn / pixel) < 8.0 && layer.a > 0.22 && gap < 0.060) {
+            vec3 da = fa - texture2D(newer, fp).rgb, db = fb - texture2D(older, fq).rgb;
+            float reveal = dot(abs(da) + abs(db) - abs(da - db), vec3(0.125, 0.25, 0.125));
+            if (reveal > 0.035 + 1.5 * gap) {
+                cover = max(cover, smoothstep(0.22, 0.65, layer.a) * smoothstep(0.025, 0.10, reveal - gap));
+                swept = cover > 0.65;
+            }
+        }
         vec2 margin = 0.5 * texel;
         bool left_ok = all(greaterThanEqual(fp, margin)) && all(lessThanEqual(fp, 1.0 - margin));
         bool right_ok = all(greaterThanEqual(fq, margin)) && all(lessThanEqual(fq, 1.0 - margin));
         if (!left_ok || !right_ok) {
+            swept = false;
             if (left_ok != right_ok) w = right_ok ? 1.0 : 0.0;
             else cover = 0.0;
         }
-        if (diff(rawA, rawB) < 0.008) {
+        if (!swept && diff(rawA, rawB) < 0.008) {
             // An edge that also matches its stationary neighbours can belong to an on-screen control.
             vec2 dx = vec2(3.0, 1.0) * pixel, dy = vec2(-1.0, 3.0) * pixel;
             vec3 ax = texture2D(older, uv + dx).rgb, bx = texture2D(newer, uv + dx).rgb;
@@ -179,21 +189,34 @@ vec4 shade(mediump vec3 rawA, mediump vec3 rawB) {
             cover *= 1.0 - smoothstep(0.006, 0.045, still);
         }
         foreground = vec4(mix(fa, fb, w), cover);
+        fg_mix = w;
     }
 #endif
+    if (!direct && error < 0.052 && diff(rawA, rawB) < 0.012 &&
+        min(diff(a, rawA), diff(b, rawB)) > 0.055 && length(field.rg) > 2.0) {
+        // The same piece of wall can be visible in both captures while an object crosses it between them.
+        mediump vec3 da = a - texture2D(newer, p).rgb, db = b - texture2D(older, q).rgb;
+        float reveal = dot(abs(da) + abs(db) - abs(da - db), vec3(0.125, 0.25, 0.125));
+        if (reveal > 0.052 + 1.5 * error) {
+            vec2 dx = vec2(2.0, 1.0) * pixel, dy = vec2(-1.0, 2.0) * pixel;
+            float gap = diff(texture2D(older, p + dx).rgb, texture2D(newer, q + dx).rgb)
+                      + diff(texture2D(older, p + dy).rgb, texture2D(newer, q + dy).rgb);
+            swept = swept || 0.5 * gap < min(0.065, 0.38 * reveal);
+        }
+    }
     if (direct) {
         mediump vec3 delta = abs(a - b);
         mediump vec3 rgb = max(max(delta.r, delta.g), delta.b) < 0.002 ? a : mix(a, b, phase);
-        return compose(rgb, foreground);
+        return compose(rgb, foreground, fixed_id, phase, fg_mix);
     }
     mediump vec3 delta = abs(rawA - rawB);
-    if (max(max(delta.r, delta.g), delta.b) < 0.002) {
+    if (!swept && max(max(delta.r, delta.g), delta.b) < 0.002) {
         // A stationary overlay and a facade moving by one window spacing can agree at the same pixel.
         bool crossing = error < 0.05 && min(diff(a, rawA), diff(b, rawB)) > 0.03;
         vec2 span = field.rg * pixel;
         if (!crossing || (max(diff(texture2D(newer, p).rgb, rawB), diff(texture2D(older, q).rgb, rawA)) > 0.04 &&
                 max(diff(texture2D(newer, uv + span).rgb, rawA), diff(texture2D(older, uv - span).rgb, rawB)) > 0.025)) {
-            return compose(rawA, foreground);
+            return compose(rawA, foreground, fixed_id, 0.0, fg_mix);
         }
     } else {
         const mediump vec3 luma = vec3(0.25, 0.5, 0.25);
@@ -208,7 +231,7 @@ vec4 shade(mediump vec3 rawA, mediump vec3 rawB) {
             mediump float fromB = dot(texture2D(older, uv - span).rgb - rawB, luma);
             if (min(fromA, fromB) > change + 0.045 &&
                     min(diff(texture2D(newer, p).rgb, rawB), diff(texture2D(older, q).rgb, rawA)) > change + 0.018) {
-                return compose(mix(rawA, rawB, phase), foreground);
+                return compose(mix(rawA, rawB, phase), foreground, fixed_id, phase, fg_mix);
             }
         }
     }
@@ -229,7 +252,10 @@ vec4 shade(mediump vec3 rawA, mediump vec3 rawB) {
             b = rawB;
             error = still;
         }
-        if (any(notEqual(field.rg, start))) pivot = uv;
+        if (any(notEqual(field.rg, start))) {
+            pivot = uv;
+            model = all(equal(field.rg, vec2(0.0))) ? fixed_id : mixed_id;
+        }
     }
     p = pivot - phase * field.rg * pixel;
     q = pivot + (1.0 - phase) * field.rg * pixel;
@@ -252,24 +278,22 @@ vec4 shade(mediump vec3 rawA, mediump vec3 rawB) {
     // A neighbouring motion vector can belong to a surface with a different edge direction.
     if (fromA && fromB && error < 0.075 && max(edge_grad.x, edge_grad.y) > 0.0016 &&
         all(lessThan(abs(field.rg - edge_vec), vec2(1.0)))) {
-        mediump vec3 ca = edge_rgb(older, p, edge_dir, a), cb = edge_rgb(newer, q, edge_dir, b);
+        mediump vec3 ca = edge_rgb(older, p, texel, edge_dir, a), cb = edge_rgb(newer, q, texel, edge_dir, b);
         mediump float trust = 1.0 - smoothstep(0.005, 0.046, diff(ca, cb) - error);
         a = mix(a, ca, trust);
         b = mix(b, cb, trust);
     }
 #endif
-    return compose(mix(a, b, weight), foreground);
+    return compose(mix(a, b, weight), foreground, model, weight, fg_mix);
 }
 
 #ifdef LONG_PAIR
 uniform bool has_mask;
 uniform sampler2D mixture, region, camera;
 
-vec4 recover(vec3 base, mediump vec3 raw_a, mediump vec3 raw_b) {
-    vec4 mass = texture2D(mixture, uv);
-    if (mass.a < 0.012) return vec4(0.0);
+vec4 recover(vec3 base, mediump vec3 raw_a, mediump vec3 raw_b, vec4 mass, bool covered) {
     // Preserve stationary HUD edges when a neighbouring game pixel moves.
-    if (diff(raw_a, raw_b) < 0.012) {
+    if (!covered && diff(raw_a, raw_b) < 0.012) {
         vec2 dx = vec2(3.0, 1.0) * pixel, dy = vec2(-1.0, 3.0) * pixel;
         vec3 ax = texture2D(older, uv + dx).rgb, ay = texture2D(older, uv + dy).rgb;
         float ex = diff(ax, texture2D(newer, uv + dx).rgb);
@@ -279,9 +303,19 @@ vec4 recover(vec3 base, mediump vec3 raw_a, mediump vec3 raw_b) {
             ((ex < 0.014 && diff(raw_a, ax) > 0.04) || (ey < 0.014 && diff(raw_a, ay) > 0.04)))
             return vec4(0.0);
     }
-    vec2 cam = motion(texture2D(camera, uv).rg), v = motion(texture2D(region, uv).rg);
+    vec2 cam = motion(texture2D(camera, uv).rg);
+    bool local = length(cam) <= 14.0;
+    vec2 v;
+    if (local) {
+        vec4 layer = texture2D(front, uv);
+        v = readVec((layer.rg * 255.0 - 128.0) / max(layer.b, 0.025));
+        layer = texture2D(front, uv + (0.5 - phase) * v * pixel);
+        v = readVec((layer.rg * 255.0 - 128.0) / max(layer.b, 0.025));
+    } else {
+        v = motion(texture2D(region, uv).rg);
+        v = motion(texture2D(region, uv + (0.5 - phase) * v * pixel).rg);
+    }
     cam = motion(texture2D(camera, uv + (0.5 - phase) * cam * pixel).rg);
-    v = motion(texture2D(region, uv + (0.5 - phase) * v * pixel).rg);
     vec2 p = uv - phase * v * pixel, q = uv + (1.0 - phase) * v * pixel;
     vec2 pa = uv - phase * cam * pixel, pb = uv + (1.0 - phase) * cam * pixel;
     vec3 a = texture2D(older, pa).rgb, b = texture2D(newer, pb).rgb;
@@ -289,6 +323,10 @@ vec4 recover(vec3 base, mediump vec3 raw_a, mediump vec3 raw_b) {
     float alpha = clamp(mass.b / mass.a, 0.0, 1.0);
     float bg_mix = clamp(mass.r / max(1.0 / 255.0, mass.a - mass.b), 0.0, 1.0);
     float fg_mix = clamp(mass.g / max(1.0 / 255.0, mass.b), 0.0, 1.0);
+    if (local) {
+        vec3 rgb = mix(mix(a, b, bg_mix), mix(fa, fb, fg_mix), alpha);
+        return vec4(rgb, smoothstep(0.10, 0.84, mass.a));
+    }
     float bg_err = diff(a, b), fg_err = diff(fa, fb);
     if (alpha > 0.035 && alpha < 0.965) {
         float ea = diff(fa, texture2D(newer, p + cam * pixel).rgb);
@@ -331,29 +369,57 @@ vec4 recover(vec3 base, mediump vec3 raw_a, mediump vec3 raw_b) {
 }
 #endif
 
-void main() {
-    mediump vec3 raw_a = texture2D(older, uv).rgb, raw_b = texture2D(newer, uv).rgb;
-    vec4 base = shade(raw_a, raw_b);
 #ifdef LONG_PAIR
-    float stay = diff(raw_a, raw_b);
-    if (stay < 0.010) {
-        vec2 dx = vec2(2.0, 1.0) * texel, dy = vec2(-1.0, 2.0) * texel;
-        vec3 ax = texture2D(older, uv + dx).rgb, ay = texture2D(older, uv + dy).rgb;
-        vec2 drift = vec2(diff(ax, texture2D(newer, uv + dx).rgb), diff(ay, texture2D(newer, uv + dy).rgb));
-        vec2 detail = vec2(diff(raw_a, ax), diff(raw_a, ay));
-        // Along a fixed silhouette the neighbouring sample on the scenery side can change.
-        vec2 edge = detail - 5.0 * drift;
-        float cut = 0.025 + 2.0 * stay;
-        bool stable = (drift.x < 0.009 && edge.x > cut) || (drift.y < 0.009 && edge.y > cut);
-        if (stable || (stay < 0.005 && max(drift.x, drift.y) < 0.006 && max(detail.x, detail.y) > 0.004)) {
-            gl_FragColor = vec4(mix(raw_a, raw_b, phase), 1.0);
-            return;
+void fit_rgb(vec3 target, vec3 a, vec3 b, float model, inout float label, inout vec3 residual, inout float cost) {
+    vec3 delta = b - a;
+    float w = clamp(dot(target - a, delta) / max(0.0001, dot(delta, delta)), 0.0, 1.0);
+    w = floor(w * 31.0 + 0.5);
+    vec3 gap = target - mix(a, b, w / 31.0);
+    float err = dot(abs(gap), vec3(0.25, 0.5, 0.25)) + 0.065 * diff(a, b);
+    if (err < cost) { cost = err; label = model * 32.0 + w; residual = gap; }
+}
+
+vec4 encode_rgb(vec4 base, vec3 raw_a, vec3 raw_b) {
+    float code = floor(255.0 * base.a + 0.5);
+    float model = floor(code / 32.0), w = mod(code, 32.0) / 31.0;
+    vec4 at = guide_uv(flow, front, pose, uv, pixel, phase, model);
+    vec3 a = texture2D(older, at.xy).rgb, b = texture2D(newer, at.zw).rgb;
+    vec3 residual = base.rgb - mix(a, b, w);
+    float cost = dot(abs(residual), vec3(0.25, 0.5, 0.25)) + 0.065 * diff(a, b);
+    if (model == mixed_id || cost > 0.035) {
+        if (model == mixed_id) { model = flow_id; code = 32.0 + mod(code, 32.0); }
+        fit_rgb(base.rgb, a, b, model, code, residual, cost);
+        fit_rgb(base.rgb, raw_a, raw_b, fixed_id, code, residual, cost);
+        if (cost > 0.025 && model != pose_id) {
+            at = guide_uv(flow, front, pose, uv, pixel, phase, pose_id);
+            fit_rgb(base.rgb, texture2D(older, at.xy).rgb, texture2D(newer, at.zw).rgb, pose_id, code, residual, cost);
+        }
+        if (cost > 0.025 && model != front_id && texture2D(front, uv).a > 0.08) {
+            at = guide_uv(flow, front, pose, uv, pixel, phase, front_id);
+            fit_rgb(base.rgb, texture2D(older, at.xy).rgb, texture2D(newer, at.zw).rgb, front_id, code, residual, cost);
         }
     }
-    if (has_mask) {
-        vec4 layer = recover(base.rgb, raw_a, raw_b);
+    // Disoccluded pixels with no matching observation retain the composed colour.
+    if (cost > 0.032) return vec4(base.rgb, 1.0);
+    return vec4((128.0 + 127.0 * residual) / 255.0, code / 255.0);
+}
+#endif
+
+void main() {
+    mediump vec3 raw_a = texture2D(older, uv).rgb, raw_b = texture2D(newer, uv).rgb;
+    bool swept;
+    vec4 base = shade(raw_a, raw_b, swept);
+#ifdef LONG_PAIR
+    vec4 mass = has_mask && !swept ? texture2D(mixture, uv) : vec4(0.0);
+    bool covered = mass.b > max(0.28, 0.78 * mass.a) && length(motion(texture2D(camera, uv).rg)) <= 14.0;
+    if (fixed_rgb(older, newer, uv, texel, raw_a, raw_b, swept || covered)) {
+        base = vec4(mix(raw_a, raw_b, phase), guide_out ? floor(31.0 * phase + 0.5) / 255.0 : 1.0);
+    } else if (mass.a >= 0.012) {
+        vec4 layer = recover(base.rgb, raw_a, raw_b, mass, covered);
         base.rgb = mix(base.rgb, layer.rgb, layer.a);
+        if (guide_out && layer.a > 0.12) base.a = (128.0 + floor(31.0 * phase + 0.5)) / 255.0;
     }
+    if (guide_out) base = encode_rgb(base, raw_a, raw_b);
 #endif
     gl_FragColor = base;
 }

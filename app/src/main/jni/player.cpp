@@ -227,7 +227,8 @@ private:
             sample_in.store((mode > 0.f && mode <= game_fps * 1.1f) ||
                             (scans > 0 && scans <= game_fps * 1.1f), std::memory_order_relaxed);
         }
-        const bool blend = timing->can_mix();
+        // A fresh automatic session has no measured input interval yet.
+        const bool blend = (!automatic || observed > 0) && timing->can_mix();
         if ((blend || due) && timing->accept(stamp)) {
             gpu->copy_to(timing->push(now));
             if (blend) {
@@ -238,7 +239,7 @@ private:
         }
         if (!due) return;
         ++planned;
-        Sample frame = timing->at(now);
+        Sample frame = timing->at(now, blend);
         EGLint w = 0, h = 0;
         if (!eglQuerySurface(egl->display, egl->surface, EGL_WIDTH, &w) ||
                 !eglQuerySurface(egl->display, egl->surface, EGL_HEIGHT, &h))
