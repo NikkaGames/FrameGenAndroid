@@ -2,13 +2,13 @@ varying vec2 uv;
 uniform sampler2D older;
 uniform sampler2D newer;
 uniform sampler2D flow;
+uniform vec2 texel;
 #ifdef LONG_PAIR
 uniform sampler2D front;
 uniform highp sampler2D pose;
-uniform vec2 texel;
+#endif
+#if defined(LONG_PAIR) || defined(SHORT_MAP)
 uniform bool guide_out;
-#else
-#define texel pixel
 #endif
 uniform vec2 pixel;
 uniform vec2 grid;
@@ -45,7 +45,7 @@ void tryCell(vec2 cell, inout vec4 field, inout mediump vec3 a, inout mediump ve
     }
 }
 
-vec4 compose(mediump vec3 rgb, mediump vec4 layer, float model, float weight, float fg_mix) {
+vec4 compose(mediump vec3 rgb, mediump vec4 layer, float model, float weight, float fg_mix, vec2 move) {
 #ifdef LONG_PAIR
     // Five-bit source weights share the guide alpha channel with the dominant motion model.
     if (layer.a > 0.80) { model = front_id; weight = fg_mix; }
@@ -53,6 +53,11 @@ vec4 compose(mediump vec3 rgb, mediump vec4 layer, float model, float weight, fl
     float code = (32.0 * model + floor(31.0 * weight + 0.5)) / 255.0;
     return vec4(mix(rgb, layer.rgb, layer.a), guide_out ? code : 1.0);
 #else
+#ifdef SHORT_MAP
+    if (guide_out) {
+        return vec4((128.0 + codeVec(move)) / 255.0, weight, 1.0);
+    }
+#endif
     return vec4(rgb, 1.0);
 #endif
 }
@@ -207,7 +212,7 @@ vec4 shade(mediump vec3 rawA, mediump vec3 rawB, out bool swept) {
     if (direct) {
         mediump vec3 delta = abs(a - b);
         mediump vec3 rgb = max(max(delta.r, delta.g), delta.b) < 0.002 ? a : mix(a, b, phase);
-        return compose(rgb, foreground, fixed_id, phase, fg_mix);
+        return compose(rgb, foreground, fixed_id, phase, fg_mix, vec2(0.0));
     }
     mediump vec3 delta = abs(rawA - rawB);
     if (!swept && max(max(delta.r, delta.g), delta.b) < 0.002) {
@@ -216,7 +221,7 @@ vec4 shade(mediump vec3 rawA, mediump vec3 rawB, out bool swept) {
         vec2 span = field.rg * pixel;
         if (!crossing || (max(diff(texture2D(newer, p).rgb, rawB), diff(texture2D(older, q).rgb, rawA)) > 0.04 &&
                 max(diff(texture2D(newer, uv + span).rgb, rawA), diff(texture2D(older, uv - span).rgb, rawB)) > 0.025)) {
-            return compose(rawA, foreground, fixed_id, 0.0, fg_mix);
+            return compose(rawA, foreground, fixed_id, 0.0, fg_mix, vec2(0.0));
         }
     } else {
         const mediump vec3 luma = vec3(0.25, 0.5, 0.25);
@@ -231,7 +236,7 @@ vec4 shade(mediump vec3 rawA, mediump vec3 rawB, out bool swept) {
             mediump float fromB = dot(texture2D(older, uv - span).rgb - rawB, luma);
             if (min(fromA, fromB) > change + 0.045 &&
                     min(diff(texture2D(newer, p).rgb, rawB), diff(texture2D(older, q).rgb, rawA)) > change + 0.018) {
-                return compose(mix(rawA, rawB, phase), foreground, fixed_id, phase, fg_mix);
+                return compose(mix(rawA, rawB, phase), foreground, fixed_id, phase, fg_mix, vec2(0.0));
             }
         }
     }
@@ -284,7 +289,7 @@ vec4 shade(mediump vec3 rawA, mediump vec3 rawB, out bool swept) {
         b = mix(b, cb, trust);
     }
 #endif
-    return compose(mix(a, b, weight), foreground, model, weight, fg_mix);
+    return compose(mix(a, b, weight), foreground, model, weight, fg_mix, fromA || fromB ? field.rg : vec2(0.0));
 }
 
 #ifdef LONG_PAIR

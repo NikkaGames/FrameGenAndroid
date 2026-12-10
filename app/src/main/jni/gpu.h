@@ -63,5 +63,5 @@ private:
     bool has_mask = false, new_mask = false;
     GLuint tex[external + 1] = {}, fbo[external] = {};
     GLint xform, blend_at, scan[3], min_side;
-    bool grid_pan = false;
+    bool grid_pan = false, mid_ok = false;
 };
