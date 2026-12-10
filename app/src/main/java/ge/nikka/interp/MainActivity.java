@@ -1,237 +1,281 @@
 package ge.nikka.interp;
 
-import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
-import android.os.Bundle;
+import android.graphics.Typeface;
 import android.os.Build;
+import android.os.Bundle;
+import android.text.TextUtils;
 import android.view.Display;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.AdapterView;
 import android.widget.Button;
-import android.widget.ArrayAdapter;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.RadioButton;
-import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
-import android.widget.Spinner;
 import android.widget.TextView;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.List;
 import java.util.TreeMap;
 
-public class MainActivity extends Activity implements AdapterView.OnItemSelectedListener {
-    static final int MAX = 0, LOW_EDGE = 960;
-    static final int HUD_SIZE = 100;
-    private static final List<Integer> EDGES = Arrays.asList(0, LOW_EDGE, 1280);
-    private RadioButton high;
-    private TextView status;
+public class MainActivity extends Page {
+    static final int MAX = 0, NATIVE = -1, LOW_EDGE = 960, HUD_SIZE = 100;
+    private SharedPreferences prefs;
+    private String app;
+    private TextView name, pkg, output, res, hud, status;
+    private ImageView icon;
     private Button launch, stop;
-    private Spinner output, size;
-    private SharedPreferences options;
-    private int shownHz;
-    private final ArrayList<Integer> choices = new ArrayList<Integer>();
 
-    static float target(Display.Mode mode) {
-        return Math.min(185f, mode.getRefreshRate());
-    }
+    static float target(Display.Mode mode) { return Math.min(185f, mode.getRefreshRate()); }
 
     static TreeMap<Integer, Display.Mode> modes(Display display, int fps) {
         TreeMap<Integer, Display.Mode> result = new TreeMap<Integer, Display.Mode>();
         Display.Mode active = display.getMode();
         for (Display.Mode m : display.getSupportedModes()) {
-            if (m.getPhysicalWidth() != active.getPhysicalWidth()
-                    || m.getPhysicalHeight() != active.getPhysicalHeight()) continue;
+            if (m.getPhysicalWidth() != active.getPhysicalWidth() || m.getPhysicalHeight() != active.getPhysicalHeight()) continue;
             int hz = Math.round(target(m));
             if (hz <= fps) continue;
             Display.Mode prior = result.get(hz);
-            if (prior == null || Math.abs(m.getRefreshRate() - hz) < Math.abs(prior.getRefreshRate() - hz))
-                result.put(hz, m);
+            if (prior == null || Math.abs(m.getRefreshRate() - hz) < Math.abs(prior.getRefreshRate() - hz)) result.put(hz, m);
         }
         return result;
     }
 
-    protected void onCreate(Bundle state) {
+    private TextView setting(LinearLayout group, String label, View.OnClickListener open) {
+        LinearLayout line = row();
+        line.setMinimumHeight(dp(58));
+        TextView left = type(label, 15, INK, true);
+        line.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView value = type("", 14, open == null ? MUTED : MINT, true);
+        value.setGravity(Gravity.END);
+        line.addView(value);
+        if (open != null) {
+            line.setBackground(press(CARD, 8));
+            line.setOnClickListener(open);
+            line.setFocusable(true);
+        }
+        group.addView(line);
+        return value;
+    }
+    private Button button(String title, boolean primary) {
+        Button b = new Button(this);
+        b.setAllCaps(false);
+        b.setText(title);
+        b.setTextSize(16);
+        b.setTextColor(primary ? 0xff102d25 : MINT);
+        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        b.setStateListAnimator(null);
+        b.setBackground(press(primary ? MINT : CARD, 15));
+        return b;
+    }
+
+    @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         if (Build.VERSION.SDK_INT >= 34) PlaySvc.channel(this);
-        options = getSharedPreferences("options", MODE_PRIVATE);
-        ScrollView page = new ScrollView(this);
-        page.setFillViewport(true);
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setGravity(Gravity.CENTER_VERTICAL);
-        int pad = (int)(24 * getResources().getDisplayMetrics().density + 0.5f);
-        box.setPadding(pad, pad, pad, pad);
-        page.addView(box);
-        label(box, "Zenless Zone Zero", 28);
-        label(box, "Choose the FPS limit you use in the game's graphics settings.", 16);
-        RadioGroup rates = new RadioGroup(this);
-        rates.setPadding(0, pad / 2, 0, pad / 2);
-        rate(rates, 1, "30 FPS game");
-        high = rate(rates, 2, "60 FPS game");
-        rates.check(options.getInt("fps", 60) == 30 ? 1 : 2);
-        box.addView(rates);
-        label(box, "Output refresh rate", 16);
-        output = new Spinner(this);
-        output.setOnItemSelectedListener(this);
-        box.addView(output);
-        label(box, "Render resolution", 16);
-        size = new Spinner(this);
-        ArrayAdapter<String> sizes = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item,
-                new String[] {"Automatic", "960 px long edge", "1280 px long edge"});
-        sizes.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        size.setAdapter(sizes);
-        int pos = EDGES.indexOf(options.getInt("edge", LOW_EDGE));
-        size.setSelection(pos < 0 ? EDGES.indexOf(LOW_EDGE) : pos);
-        size.setOnItemSelectedListener(this);
-        box.addView(size);
-        final TextView hudText = label(box, "", 16);
-        SeekBar hudSize = new SeekBar(this);
-        hudSize.setContentDescription("Performance overlay scale");
-        hudSize.setMax(7);
-        int saved = options.getInt("overlay", HUD_SIZE);
-        int step = saved == 0 ? 0 : Math.max(1, Math.min(7, saved / 25 - 1));
-        hudSize.setProgress(step);
-        hudText.setText(hudLabel(step));
-        hudSize.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar bar, int value, boolean user) {
-                hudText.setText(hudLabel(value));
-                if (user) options.edit().putInt("overlay", value == 0 ? 0 : (value + 1) * 25).apply();
-            }
-            public void onStartTrackingTouch(SeekBar bar) {
-                bar.getParent().requestDisallowInterceptTouchEvent(true);
-            }
-            public void onStopTrackingTouch(SeekBar bar) {
-                bar.getParent().requestDisallowInterceptTouchEvent(false);
+        prefs = getSharedPreferences("options", MODE_PRIVATE);
+        app = Target.name(prefs.getString("app", RootSide.GAME));
+        int width = getResources().getDisplayMetrics().widthPixels;
+        boolean wide = width >= dp(680) && width > getResources().getDisplayMetrics().heightPixels;
+        LinearLayout body = content(wide ? 940 : 580);
+        LinearLayout bar = row();
+        TextView title = type("FrameGenAndroid", width < dp(360) ? 24 : 28, INK, true);
+        title.setLetterSpacing(-.025f);
+        title.setAccessibilityHeading(true);
+        bar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView about = action("About", false);
+        about.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                startActivity(new Intent(MainActivity.this, About.class));
+                overridePendingTransition(R.anim.page_in, android.R.anim.fade_out);
             }
         });
-        box.addView(hudSize);
-        status = label(box, "", 15);
-        launch = new Button(this);
-        launch.setText("Launch with frame generation");
+        bar.addView(about);
+        body.addView(bar);
+        gap(body, 20);
+        LinearLayout apps = body, opts = body;
+        if (wide) {
+            LinearLayout cols = new LinearLayout(this);
+            cols.setBaselineAligned(false);
+            body.addView(cols);
+            apps = column();
+            opts = column();
+            cols.addView(apps, new LinearLayout.LayoutParams(0, -2, 1));
+            cols.addView(new View(this), dp(20), 1);
+            cols.addView(opts, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+
+        LinearLayout target = card(apps, "Target app");
+        LinearLayout appRow = row();
+        appRow.setMinimumHeight(dp(85));
+        appRow.setBackground(press(CARD, 12));
+        icon = new ImageView(this);
+        appRow.addView(icon, dp(46), dp(46));
+        LinearLayout names = column();
+        names.setPadding(dp(12), 0, dp(6), 0);
+        name = type("", 18, INK, true);
+        pkg = type("", 12, MUTED, false);
+        name.setSingleLine(true); name.setEllipsize(TextUtils.TruncateAt.END);
+        pkg.setSingleLine(true); pkg.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        names.addView(name); names.addView(pkg);
+        appRow.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView change = action("Change", true);
+        View.OnClickListener pick = new View.OnClickListener() {
+            public void onClick(View v) { new AppPick(MainActivity.this, app).open(); }
+        };
+        change.setOnClickListener(pick);
+        appRow.addView(change);
+        appRow.setOnClickListener(pick);
+        target.addView(appRow);
+
+        if (!wide) gap(body, 20);
+        LinearLayout render = card(opts, "Frame generation");
+        setting(render, "Input rate", null).setText("Auto-detect");
+        rule(render);
+        output = setting(render, "Output rate", new View.OnClickListener() {
+            public void onClick(View v) { choices(true); }
+        });
+        rule(render);
+        res = setting(render, "Capture resolution", new View.OnClickListener() {
+            public void onClick(View v) { choices(false); }
+        });
+
+        gap(opts, 20);
+        LinearLayout overlay = card(opts, "Performance HUD");
+        hud = setting(overlay, "Overlay scale", null);
+        final SeekBar slider = new SeekBar(this);
+        slider.setContentDescription("Performance HUD scale");
+        slider.setMax(7);
+        int pct = prefs.getInt("overlay", HUD_SIZE);
+        int step = pct == 0 ? 0 : Math.max(1, Math.min(7, pct / 25 - 1));
+        slider.setProgress(step);
+        slider.setMinimumHeight(dp(42));
+        slider.setPadding(dp(9), 0, dp(9), dp(8));
+        hud.setText(scale(step));
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar bar, int step, boolean user) {
+                hud.setText(scale(step));
+                if (user) prefs.edit().putInt("overlay", step == 0 ? 0 : (step + 1) * 25).apply();
+            }
+            public void onStartTrackingTouch(SeekBar bar) { bar.getParent().requestDisallowInterceptTouchEvent(true); }
+            public void onStopTrackingTouch(SeekBar bar) { bar.getParent().requestDisallowInterceptTouchEvent(false); }
+        });
+        overlay.addView(slider, -1, dp(42));
+        gap(apps, 24);
+        launch = button("Launch with frame generation", true);
         launch.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                boolean onPhone = Build.VERSION.SDK_INT >= 34;
-                Intent play = new Intent(MainActivity.this, onPhone ? PlaySvc.class : GamePlay.class);
-                play.putExtra("fps", high.isChecked() ? 60 : 30);
-                play.putExtra("hz", choices.get(output.getSelectedItemPosition()).intValue());
-                play.putExtra("edge", EDGES.get(size.getSelectedItemPosition()).intValue());
-                if (onPhone) {
-                    play.putExtra("panel", getWindowManager().getDefaultDisplay().getDisplayId());
-                    startForegroundService(play);
-                    if (isTaskRoot()) finishAndRemoveTask();
-                    else finish();
-                } else startActivityForResult(play, 1);
-            }
+            public void onClick(View view) { launch(); }
         });
-        box.addView(launch);
-        stop = new Button(this);
-        stop.setText("End session");
+        apps.addView(launch, -1, dp(52));
+        stop = button("End session", false);
+        LinearLayout.LayoutParams stopBox = new LinearLayout.LayoutParams(-1, dp(48));
+        stopBox.topMargin = dp(8);
+        apps.addView(stop, stopBox);
         stop.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
+            public void onClick(View view) {
                 stopService(new Intent(MainActivity.this, PlaySvc.class));
-                stop.setVisibility(View.GONE);
+                session(false);
             }
         });
-        box.addView(stop);
-        rates.setOnCheckedChangeListener(new RadioGroup.OnCheckedChangeListener() {
-            public void onCheckedChanged(RadioGroup group, int id) {
-                options.edit().putInt("fps", id == high.getId() ? 60 : 30).apply();
-                refresh();
-            }
-        });
-        setContentView(page);
+        status = type("", 13, MUTED, false);
+        status.setGravity(Gravity.CENTER);
+        status.setPadding(0, dp(10), 0, 0);
+        apps.addView(status);
+        if (state == null) {
+            body.setAlpha(0f); body.setTranslationY(dp(8));
+            body.animate().alpha(1f).translationY(0f).setDuration(210).start();
+        }
     }
 
-    private TextView label(LinearLayout box, String text, int size) {
-        TextView view = new TextView(this);
-        view.setText(text);
-        view.setTextSize(size);
-        view.setPadding(0, 0, 0, (int)(10 * getResources().getDisplayMetrics().density));
-        box.addView(view);
-        return view;
+    private static String scale(int step) { return step == 0 ? "Off" : (step + 1) * 25 + "%"; }
+    private static String edge(int px) {
+        return px == NATIVE ? "Native" : px == 0 ? "Adaptive" : px + " px";
+    }
+    private static String rate(int hz) { return hz == MAX ? "Max · Display" : hz + " Hz"; }
+    private void choices(final boolean rates) {
+        final String key = rates ? "hz" : "edge";
+        int selected = prefs.getInt(key, rates ? MAX : NATIVE);
+        final ArrayList<Integer> values = new ArrayList<Integer>();
+        if (rates) {
+            values.add(MAX);
+            values.addAll(modes(getWindowManager().getDefaultDisplay(), 0).keySet());
+            if (selected > 0 && selected <= 185 && !values.contains(selected)) values.add(selected);
+        } else {
+            for (int px : new int[]{NATIVE, LOW_EDGE, 1280, 0}) values.add(px);
+        }
+        final Sheet sheet = new Sheet(this, rates ? "Output rate" : "Capture resolution");
+        TextView hint = type(rates ? "Max follows the display mode one second after launch." :
+                "Native keeps the display resolution. Adaptive chooses a capture size for the output rate.", 14, MUTED, false);
+        hint.setPadding(0, dp(6), 0, dp(12));
+        sheet.body.addView(hint);
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = column();
+        scroll.addView(list);
+        int room = getResources().getDisplayMetrics().heightPixels / 2;
+        sheet.body.addView(scroll, -1, Math.min(room, dp(52) * values.size()));
+        for (final int value : values) {
+            boolean chosen = value == selected;
+            TextView item = type((chosen ? "✓   " : "      ") + (rates ? rate(value) : edge(value)), 16, chosen ? MINT : INK, chosen);
+            item.setContentDescription((rates ? rate(value) : edge(value)) + (chosen ? ", selected" : ""));
+            item.setGravity(Gravity.CENTER_VERTICAL);
+            item.setPadding(dp(12), 0, dp(12), 0);
+            item.setBackground(press(chosen ? 0xff263c37 : CARD, 10));
+            item.setSelected(chosen);
+            item.setFocusable(true);
+            item.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    prefs.edit().putInt(key, value).apply();
+                    (rates ? output : res).setText(rates ? rate(value) : edge(value));
+                    sheet.dismiss();
+                }
+            });
+            list.addView(item, -1, dp(52));
+        }
+        sheet.show();
     }
 
-    private static String hudLabel(int step) {
-        return step == 0 ? "Performance overlay · Off" : "Performance overlay scale · " + ((step + 1) * 25) + "%";
-    }
-
-    private RadioButton rate(RadioGroup group, int id, String name) {
-        RadioButton radio = new RadioButton(this);
-        radio.setId(id);
-        radio.setText(name);
-        group.addView(radio);
-        return radio;
-    }
-
-    protected void onResume() {
-        super.onResume();
+    void select(String key) {
+        app = Target.name(key);
+        prefs.edit().putString("app", app).apply();
         refresh();
     }
-
-    public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
-        if (pos != parent.getSelectedItemPosition()) return;
-        if (parent == size) {
-            options.edit().putInt("edge", EDGES.get(pos)).apply();
-        } else if (parent == output) {
-            int hz = choices.get(pos);
-            if (hz != shownHz) {
-                shownHz = hz;
-                options.edit().putInt("hz", hz).apply();
-            }
-        }
+    private void session(boolean on) {
+        stop.setVisibility(on ? View.VISIBLE : View.GONE);
     }
-
-    public void onNothingSelected(AdapterView<?> parent) {
-        // Adapter replacement can temporarily clear the selection.
-    }
-
     private void refresh() {
-        stop.setVisibility(Build.VERSION.SDK_INT >= 34 && PlaySvc.running ? View.VISIBLE : View.GONE);
-        int fps = high.isChecked() ? 60 : 30;
-        TreeMap<Integer, Display.Mode> available = modes(getWindowManager().getDefaultDisplay(), fps);
-        int saved = options.getInt("hz", MAX);
-        choices.clear();
-        choices.add(MAX);
-        ArrayList<String> labels = new ArrayList<String>();
-        labels.add("Max (display refresh rate)");
-        for (Display.Mode m : available.values()) {
-            choices.add(Math.round(target(m)));
-            int hz = Math.round(m.getRefreshRate());
-            labels.add(hz > 185 ? "185 FPS on " + hz + " Hz" : hz + " Hz");
-        }
-        if (saved > fps && saved <= 185 && !available.containsKey(saved)) {
-            // A fixed output cap can still run on the current panel mode.
-            choices.add(saved);
-            labels.add(saved + " FPS");
-        }
-        int pos = Math.max(0, choices.indexOf(saved));
-        shownHz = choices.get(pos);
-        ArrayAdapter<String> adapter = new ArrayAdapter<String>(this,
-                android.R.layout.simple_spinner_item, labels);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        output.setAdapter(adapter);
-        output.setSelection(pos);
         PackageManager pm = getPackageManager();
-        boolean installed = pm.getLaunchIntentForPackage(RootSide.GAME) != null;
-        boolean second = Build.VERSION.SDK_INT >= 34 || pm.hasSystemFeature("android.software.activities_on_secondary_displays");
-        launch.setEnabled(installed && second);
-        if (!installed) status.setText("Install the global edition (com.HoYoverse.Nap) to play.");
-        else if (!second) status.setText("This device cannot launch games on a secondary display.");
-        else if (Build.VERSION.SDK_INT >= 34) status.setText("During play, the FrameGenAndroid notification shows frame rates and session controls.");
-        else status.setText("Allow root when prompted. During play, use Android Back for session controls.");
+        name.setText(Target.label(pm, app)); pkg.setText(app);
+        try { icon.setImageDrawable(pm.getApplicationIcon(app)); }
+        catch (PackageManager.NameNotFoundException missing) { icon.setImageDrawable(pm.getDefaultActivityIcon()); }
+        output.setText(rate(prefs.getInt("hz", MAX)));
+        res.setText(edge(prefs.getInt("edge", NATIVE)));
+        boolean found = pm.getLaunchIntentForPackage(app) != null;
+        boolean supported = Build.VERSION.SDK_INT >= 34 || pm.hasSystemFeature("android.software.activities_on_secondary_displays");
+        launch.setEnabled(found && supported);
+        launch.setAlpha(launch.isEnabled() ? 1f : .48f);
+        status.setText(!found ? "Choose an installed app to start." : !supported ? "Secondary displays are unavailable on this device." :
+                !RootSide.GAME.equals(app) ? "Experimental app support" : "");
+        status.setVisibility(status.length() == 0 ? View.GONE : View.VISIBLE);
+        session(Build.VERSION.SDK_INT >= 34 && PlaySvc.running);
     }
-
-    protected void onActivityResult(int request, int result, Intent data) {
+    private void launch() {
+        boolean modern = Build.VERSION.SDK_INT >= 34;
+        Intent play = new Intent(this, modern ? PlaySvc.class : GamePlay.class);
+        play.putExtra("app", app);
+        play.putExtra("fps", 0);
+        play.putExtra("hz", prefs.getInt("hz", MAX));
+        play.putExtra("edge", prefs.getInt("edge", NATIVE));
+        if (modern) {
+            play.putExtra("panel", getWindowManager().getDefaultDisplay().getDisplayId());
+            startForegroundService(play);
+            if (isTaskRoot()) finishAndRemoveTask(); else finish();
+        } else startActivityForResult(play, 1);
+    }
+    @Override protected void onResume() { super.onResume(); refresh(); }
+    @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request == 1 && data != null && data.hasExtra("error")) {
-            new AlertDialog.Builder(this).setTitle("Session ended")
-                    .setMessage(data.getStringExtra("error")).setPositiveButton("Close", null).show();
-        }
+        if (request == 1 && data != null && data.hasExtra("error"))
+            new AlertDialog.Builder(this).setTitle("Session ended").setMessage(data.getStringExtra("error")).setPositiveButton("Close", null).show();
     }
 }

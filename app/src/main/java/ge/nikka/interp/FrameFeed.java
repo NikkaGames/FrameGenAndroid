@@ -14,7 +14,7 @@ public class FrameFeed extends ContentProvider {
     private static String ticket;
     private static Bundle feed;
 
-    static synchronized String offer(Surface surface, int w, int h, int dpi, int fps) {
+    static synchronized String offer(Surface surface, int w, int h, int dpi, int fps, String app) {
         ticket = UUID.randomUUID().toString();
         feed = new Bundle();
         feed.putParcelable("surface", surface);
@@ -22,6 +22,7 @@ public class FrameFeed extends ContentProvider {
         feed.putInt("height", h);
         feed.putInt("dpi", dpi);
         feed.putInt("fps", fps);
+        feed.putString("app", app);
         return ticket;
     }
 

@@ -186,12 +186,12 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
     copy = program(vert, read_src(assets, "copy.frag"));
     pack = program(vert, read_src(assets, "patch.frag"));
     reduce = program(vert, read_src(assets, "reduce.frag"));
-    const std::string range = (fps == 30 ? "#define LONG_PAIR\n" : "") + read_src(assets, "motion.glsl");
+    const std::string range = (Timing::long_gap(fps) ? "#define LONG_PAIR\n" : "") + read_src(assets, "motion.glsl");
     auto motion_src = [&](const char* name) { return range + read_src(assets, name); };
     const std::string cam_src = motion_src("camera.frag");
     camera[0] = program(vert, cam_src);
     camera[1] = program(vert, "#define PAN_GRID\n" + cam_src);
-    camera[2] = fps == 30 ? program(vert, "#define TRACK_CAM\n#define PAN_GRID\n" + cam_src) : 0;
+    camera[2] = Timing::long_gap(fps) ? program(vert, "#define TRACK_CAM\n#define PAN_GRID\n" + cam_src) : 0;
     plane = program(vert, motion_src("plane.frag"));
     minimum = program(vert, read_src(assets, "minimum.frag"));
     search = program(vert, motion_src("search.frag"));
@@ -200,7 +200,7 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
     refine = program(vert, motion_src("refine.frag"));
     edge = program(vert, motion_src("edge.frag"));
     show = program(vert, "#define WARP_PASS\n" + motion_src("show.frag"));
-    if (fps == 30) {
+    if (Timing::long_gap(fps)) {
         match = program(vert, motion_src("match.frag"));
         sides = program(vert, motion_src("sides.frag"));
         support = program(vert, motion_src("detail.frag"));
@@ -257,7 +257,7 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
         phase_at = glGetUniformLocation(blend, "phase");
     }
     blit = program(vert, read_src(assets, "blit.frag"));
-    query.reset(new Query(assets, vert, fps == 30, w, h));
+    query.reset(new Query(assets, vert, Timing::long_gap(fps), w, h));
     glDeleteShader(vert);
     glUseProgram(blit);
     glUniform1i(glGetUniformLocation(blit, "source"), 0);
@@ -300,7 +300,7 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
     glUniform1i(glGetUniformLocation(plane, "pan"), 5);
     glUniform1i(glGetUniformLocation(plane, "colorA"), 2);
     glUniform1i(glGetUniformLocation(plane, "colorB"), 3);
-    for (int i = 0; i < (fps == 30 ? 3 : 2); ++i) {
+    for (int i = 0; i < (Timing::long_gap(fps) ? 3 : 2); ++i) {
         glUseProgram(camera[i]);
         if (i == 2) {
             glUniform1i(glGetUniformLocation(camera[i], "older"), 0);
@@ -364,7 +364,7 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
         if (i >= costs) {
             tw = th = i == costs ? 73 : (i == groups ? 9 : 1);
             if (i == thumb0 || i == thumb1) { tw = 64; th = 32; }
-            if (i >= trackrow && fps == 30) { tw = i == trackrow ? 132 : 12; th = 6; }
+            if (i >= trackrow && Timing::long_gap(fps)) { tw = i == trackrow ? 132 : 12; th = 6; }
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         }
@@ -403,6 +403,26 @@ Gpu::~Gpu() {
     glDeleteFramebuffers(external, fbo);
     glDeleteTextures(external, tex);
     for (GLuint prog : {copy, pack, reduce, camera[0], camera[1], plane, minimum, search, wide, flow, refine, edge, show, blit}) glDeleteProgram(prog);
+}
+
+void Gpu::reset() {
+    // Timing starts a new sequence of slot IDs after a source-rate change.
+    std::fill_n(query->serial, Query::count, int64_t(-1));
+    query->pending = 0;
+    query->first = query->last = -1;
+    std::fill_n(serial, Timing::slots, uint64_t(0));
+    std::fill_n(tracks, Timing::slots, false);
+    history = pending = {};
+    has_mask = new_mask = grid_pan = false;
+    prepared = {-1, -1, 0.f};
+    stage = empty;
+    glClearColor(128.f / 255.f, 128.f / 255.f, 0, 1);
+    for (int i : {wide_map, pan_map}) {
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo[i]);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glClearColor(0, 0, 0, 1);
 }
 
 int64_t Gpu::latch() {

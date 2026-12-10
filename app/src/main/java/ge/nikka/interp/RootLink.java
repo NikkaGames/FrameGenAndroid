@@ -39,13 +39,13 @@ final class RootLink {
                 " " + ticket + " " + user;
     }
 
-    RootLink(ApplicationInfo app, int user, int panel, int fps, int hz, int edge, boolean launch, int scale, Monitor client) {
+    RootLink(ApplicationInfo app, int user, int panel, int fps, int hz, int edge, boolean launch, int scale, String target, Monitor client) {
         this.client = client;
         this.scale = scale;
         command = "export CLASSPATH='" + app.sourceDir.replace("'", "'\\''") +
                 "'; exec /system/bin/app_process '-Djava.library.path=" +
                 app.nativeLibraryDir.replace("'", "'\\''") + "' /system/bin " + GameHost.class.getName() +
-                " " + user + " " + panel + " " + fps + " " + hz + " " + edge + " " + launch + " " + scale;
+                " " + user + " " + panel + " " + fps + " " + hz + " " + edge + " " + launch + " " + scale + " " + Target.name(target);
     }
 
     void start() {

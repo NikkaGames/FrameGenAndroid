@@ -60,13 +60,13 @@ public final class RootSide {
         }
     }
 
-    static boolean onScreen(String tasks, int screen) {
+    static boolean onScreen(String tasks, int screen, String app) {
         boolean match = false;
         for (String line : tasks.split("\n")) {
             line = line.trim();
             if (line.startsWith("RootTask id=") || line.startsWith("Stack id=")) {
                 match = (line + " ").contains("displayId=" + screen + " ");
-            } else if (match && line.startsWith("taskId=") && line.contains(GAME + "/")) {
+            } else if (match && line.startsWith("taskId=") && (line.contains(" " + app + "/") || line.contains("=" + app + "/"))) {
                 return true;
             }
         }
@@ -75,11 +75,13 @@ public final class RootSide {
 
     private static final class GameTask {
         final int screen;
+        final String app;
         Object service;
         Method list;
         Field names;
 
-        GameTask(int screen) throws Exception {
+        GameTask(int screen, String app) throws Exception {
+            this.app = app;
             this.screen = screen;
             if (Build.VERSION.SDK_INT >= 31) {
                 service = Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null);
@@ -90,12 +92,12 @@ public final class RootSide {
         }
 
         boolean present() throws Exception {
-            if (list == null) return onScreen(cmd("/system/bin/cmd", "activity", "stack", "list"), screen);
+            if (list == null) return onScreen(cmd("/system/bin/cmd", "activity", "stack", "list"), screen, app);
             for (Object task : (List<?>)list.invoke(service, screen)) {
                 String[] children = (String[])names.get(task);
                 if (children == null) continue;
                 for (String name : children) {
-                    if (name != null && (name.equals(GAME) || name.startsWith(GAME + "/"))) return true;
+                    if (name != null && (name.equals(app) || name.startsWith(app + "/"))) return true;
                 }
             }
             return false;
@@ -125,16 +127,16 @@ public final class RootSide {
         }
     }
 
-    static void launch(int screen, int user) throws Exception {
+    static void launch(int screen, int user, String app) throws Exception {
         String userId = String.valueOf(user);
         String foundApp = cmd("/system/bin/cmd", "package", "resolve-activity", "--brief",
                 "--user", userId, "-a", "android.intent.action.MAIN", "-c",
-                "android.intent.category.LAUNCHER", "-p", GAME);
+                "android.intent.category.LAUNCHER", "-p", app);
         String component = null;
         for (String line : foundApp.split("\n")) {
-            if (line.trim().startsWith(GAME + "/")) component = line.trim();
+            if (line.trim().startsWith(app + "/")) component = line.trim();
         }
-        if (component == null) throw new IOException("Zenless Zone Zero has no installed launcher");
+        if (component == null) throw new IOException("No launcher activity for " + app);
         String result = cmd("/system/bin/cmd", "activity", "start-activity", "--user",
                 userId, "--display", String.valueOf(screen), "-a", "android.intent.action.MAIN",
                 "-c", "android.intent.category.LAUNCHER", "-n", component);
@@ -142,16 +144,16 @@ public final class RootSide {
             throw new IOException(result.trim());
     }
 
-    private static void play(int screen, int user) throws Exception {
+    private static void play(int screen, int user, String app) throws Exception {
         RootSide relay = new RootSide();
-        GameTask task = new GameTask(screen);
-        launch(screen, user);
+        GameTask task = new GameTask(screen, app);
+        launch(screen, user, app);
         boolean found = false;
         for (int i = 0; i < 8 && !found; i++) {
             found = task.present();
             if (!found) Thread.sleep(250);
         }
-        if (!found) throw new IOException("Android did not place Zenless Zone Zero on the game display");
+        if (!found) throw new IOException("Android could not open " + app + " on the game display");
         System.out.println("READY " + screen);
         System.out.flush();
         task.watch();
@@ -194,7 +196,7 @@ public final class RootSide {
             screen = GameDisp.open(surface, cfg.getInt("width"), cfg.getInt("height"),
                     cfg.getInt("dpi"), cfg.getInt("fps"));
             if (screen == null) throw new IOException("Android declined the game display");
-            play(screen.getDisplay().getDisplayId(), user);
+            play(screen.getDisplay().getDisplayId(), user, Target.name(cfg.getString("app")));
         } finally {
             if (screen != null) screen.release();
             surface.release();

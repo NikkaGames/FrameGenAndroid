@@ -1,30 +1,32 @@
 # FrameGenAndroid
 
-Real-time frame interpolation for the global Android release of **Zenless Zone Zero** (`com.HoYoverse.Nap`). FrameGenAndroid captures the game's rendered frames, estimates motion on the GPU, and presents intermediate frames at the selected display rate.
+FrameGenAndroid adds GPU frame interpolation to games on rooted Android phones. The default target is the global release of **Zenless Zone Zero** (`com.HoYoverse.Nap`). An experimental app picker supports other installed apps with a launcher activity.
 
 ## Compatibility
 
 | | Supported configuration |
 | --- | --- |
 | Device | Rooted ARM64 Android phone with OpenGL ES 2.0 |
-| Android 14 and later | ZZZ runs in the foreground. A touch-transparent compositor layer presents the output. |
+| Android 14 and later | The selected app runs in the foreground. A touch-transparent compositor layer presents the output. |
 | Android 10–13 | Requires secondary-display support. The app hosts the game display and forwards touch input. |
-| Game input | 30 or 60 FPS |
+| Game input | Automatic detection from incoming frames, including changes during play |
 | Output | Device display modes, up to 185 FPS |
 
 ## Usage
 
-1. Install the APK and set the frame-rate limit in ZZZ's graphics settings.
-2. Open FrameGenAndroid and select the same game FPS. Choose an output rate and capture resolution.
-3. Tap **Launch with frame generation** and grant root access. **End session** in the notification stops the renderer.
+1. Open FrameGenAndroid. To use another app, tap **Change** and search by name or package.
+2. Choose an output rate and capture resolution, then tap **Launch with frame generation** and grant root access.
+3. Set the game's own FPS limit as usual. The renderer adapts when the incoming rate settles. **End session** stops the renderer.
 
-The default configuration is 60 FPS input, a 960 px capture long edge, and **Max (display refresh rate)**. Max reads the active panel mode one second after the game opens. A fixed selection requests the corresponding display mode. If the panel stays at a higher rate, the renderer keeps the selected output cap and schedules frames across the available scans.
+**Max · Display** reads the active refresh rate one second after the target app opens. A fixed output rate requests the corresponding display mode. If the panel stays at a higher rate, FrameGenAndroid keeps the selected cap and distributes frames across physical scans.
 
-The launcher saves the game FPS, output rate, resolution, and performance overlay scale. On Android 14 and later, returning to the game resumes frame generation.
+**Native** is the default capture resolution and keeps the active display dimensions. **960 px** and **1280 px** cap the capture's long edge to reduce GPU work. **Adaptive** selects one of those caps for the output rate. The launcher remembers the target app, output rate, resolution and HUD scale. On Android 14 and later, leaving the selected app pauses generation and returning resumes it.
+
+The scalable HUD shows output FPS, detected input FPS (`IN`), frame time and available hardware sensors. `BATT` reports power at the battery with its charging or discharging state. It uses reported pack power or calculates watts from gauge voltage and current. Memory and regulator temperatures have separate rows.
 
 ## Renderer
 
-A C++ render thread acquires frames from an Android `SurfaceTexture`. OpenGL ES shaders estimate camera and object motion once per pair. Both input modes use luminance and chroma to select between the two real captures at moving edges. During rapid turns at 60 FPS, the renderer checks a reduced-resolution motion field for foreground objects moving more slowly than the scenery. All generated frames from that pair share the result.
+A C++ render thread acquires frames from an Android `SurfaceTexture`. The input detector measures several windows of capture activity before changing the timing and motion search. At or above the selected output rate, the renderer presents real captures directly. For interpolation, OpenGL ES shaders estimate camera and object motion once per pair and use luminance and chroma to select between the real captures at moving edges. During rapid turns at 60 FPS, a reduced-resolution motion field identifies foreground objects moving more slowly than the scenery.
 
 At 30 FPS, a wider motion search spans the longer interval between captures. The renderer uses the preceding capture to help identify newly exposed scenery and checks the foreground estimate against both current source images. It copies real frames directly. Interpolation typically buffers about two game frames.
 

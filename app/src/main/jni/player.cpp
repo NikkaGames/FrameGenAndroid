@@ -1,3 +1,4 @@
+#include "cadence.h"
 #include "gpu.h"
 #include "hud.h"
 #include "timing.h"
@@ -76,7 +77,8 @@ public:
     const jobject asset_ref;
     Player(jobject ref, AAssetManager* assets, ASurfaceTexture* source, ANativeWindow* window,
            int w, int h, int fps, float hz) : asset_ref(ref), assets(assets), source(source), window(window),
-           width(w), height(h), game_fps(fps), mode_hz(hz), timing(fps, hz > 0.f ? hz : fps) {}
+           width(w), height(h), automatic(fps == 0), game_fps(fps ? fps : 60), mode_hz(hz),
+           timing(new Timing(game_fps, hz > 0.f ? hz : game_fps)) {}
     ~Player() {
         live = false;
         {
@@ -93,6 +95,13 @@ public:
     void set_rate(float value) { mode_hz.store(value, std::memory_order_relaxed); }
     void set_panel(float value) { panel_hz.store(value, std::memory_order_relaxed); }
     void set_hud(int pct) { scale.store(pct, std::memory_order_relaxed); }
+    void arrived() {
+        queued.fetch_add(1, std::memory_order_relaxed);
+        if (sample_in.load(std::memory_order_relaxed)) {
+            std::lock_guard<std::mutex> guard(lock);
+            if (loop) ALooper_wake(loop);
+        }
+    }
     bool visible() const { return posted.load(std::memory_order_relaxed); }
 
     std::string issue() {
@@ -106,20 +115,30 @@ public:
             std::snprintf(buf, size, "Waiting for the display refresh rate");
             return;
         }
-        std::snprintf(buf, size, "%d FPS output / %.0f Hz target\n%d captured, %d generated per second\nDisplay callbacks  %d Hz",
-                      out_rate.load(), rate, real_rate.load(), gen_rate.load(), hz.load());
+        char input[36] = "Detecting input rate";
+        const int fps = detected.load();
+        if (fps) std::snprintf(input, sizeof(input), "%d FPS input", fps);
+        std::snprintf(buf, size, "%s / %d FPS output / %.0f Hz target\n%d captured, %d generated per second",
+                      input, out_rate.load(), rate, real_rate.load(), gen_rate.load());
     }
 
 private:
     AAssetManager* assets;
     ASurfaceTexture* source;
     ANativeWindow* window;
-    const int width, height, game_fps;
+    const int width, height;
+    const bool automatic;
+    int game_fps;
+    Cadence cadence;
+    std::atomic<uint32_t> queued{0};
+    std::atomic<bool> sample_in{false};
+    std::atomic<int> detected{0};
+    int observed = 0;
     std::atomic<float> mode_hz, panel_hz{0.f};
     std::atomic<int> scale{0};
     std::unique_ptr<Hud> hud;
     float applied = 0.f, physical = 0.f;
-    Timing timing;
+    std::unique_ptr<Timing> timing;
     std::thread worker;
     std::mutex lock;
     std::string error;
@@ -128,7 +147,7 @@ private:
     ALooper* loop = nullptr;
     AChoreographer* clock = nullptr;
     Egl* egl = nullptr;
-    Gpu* gpu = nullptr;
+    std::unique_ptr<Gpu> gpu;
     int64_t count_at = 0, last_hud = 0;
     int early = 0, pairs = 0, holds = 0, jumps = 0;
     int last_pct = 0;
@@ -154,34 +173,72 @@ private:
         }
     }
 
+    void set_input(int fps, float mode, float panel) {
+        if (Timing::long_gap(fps) != Timing::long_gap(game_fps)) {
+            // Detach the external texture before attaching the other shader pipeline.
+            gpu.reset();
+            gpu.reset(new Gpu(assets, source, width, height, fps));
+        } else gpu->reset();
+        game_fps = fps;
+        const float target = mode > 0.f ? mode : fps;
+        timing.reset(new Timing(fps, target));
+        timing->set_rate(target, panel);
+        shown = field = {-1, -1, 0.f};
+        __android_log_print(ANDROID_LOG_INFO, "InterpPace", "Detected %d FPS input", fps);
+    }
+
+    int64_t latch() {
+        const int64_t stamp = gpu->latch();
+        if (automatic) observed = cadence.observe(stamp, queued.load(std::memory_order_relaxed));
+        return stamp;
+    }
+
     void present(int64_t now) {
         float mode = mode_hz.load(std::memory_order_relaxed);
         float panel = panel_hz.load(std::memory_order_relaxed);
         if (mode > 0.f && (mode != applied || panel != physical)) {
             const float rate = Timing::limit(mode);
-            timing.set_rate(mode, panel);
+            timing->set_rate(mode, panel);
             if (mode != applied) vote_rate(window, rate);
             applied = mode;
             physical = panel;
             __android_log_print(ANDROID_LOG_DEBUG, "InterpPace", "Output target %.2f Hz, panel %.2f Hz", rate, panel);
         }
         ++calls;
-        bool due = timing.due(now);
+        bool due = timing->due(now);
         int64_t jump, pause;
         int extra;
         int64_t held = gpu->poll(&jump, &pause, &extra);
-        if (held >= 0 && timing.hold(held)) ++holds;
-        if (pause >= 0 && timing.repeat(pause)) ++holds;
-        if (jump >= 0 && timing.stretch(jump, extra)) ++jumps;
-        if (timing.accept(gpu->latch())) {
-            gpu->copy_to(timing.push(now));
-            const int64_t id = timing.probe_id();
-            gpu->probe(id, timing.near_hold(id), timing.on_grid(), timing.wide_probe(), timing.stride_on());
+        if (held >= 0 && timing->hold(held)) ++holds;
+        if (pause >= 0 && timing->repeat(pause)) ++holds;
+        if (jump >= 0 && timing->stretch(jump, extra)) ++jumps;
+        int64_t stamp = latch();
+        if (automatic) {
+            const int fps = observed;
+            detected.store(fps, std::memory_order_relaxed);
+            if (fps && fps != game_fps) {
+                set_input(fps, mode, panel);
+                stamp = gpu->latch();
+                due = timing->due(now);
+            }
+            // A SurfaceTexture can replace a waiting buffer without a second notification.
+            // Drain it between swaps when output callbacks could hide a faster producer.
+            const int scans = hz.load(std::memory_order_relaxed);
+            sample_in.store((mode > 0.f && mode <= game_fps * 1.1f) ||
+                            (scans > 0 && scans <= game_fps * 1.1f), std::memory_order_relaxed);
+        }
+        const bool blend = timing->can_mix();
+        if ((blend || due) && timing->accept(stamp)) {
+            gpu->copy_to(timing->push(now));
+            if (blend) {
+                const int64_t id = timing->probe_id();
+                gpu->probe(id, timing->near_hold(id), timing->on_grid(), timing->wide_probe(), timing->stride_on());
+            }
             ++real;
         }
         if (!due) return;
         ++planned;
-        Sample frame = timing.at(now);
+        Sample frame = timing->at(now);
         EGLint w = 0, h = 0;
         if (!eglQuerySurface(egl->display, egl->surface, EGL_WIDTH, &w) ||
                 !eglQuerySurface(egl->display, egl->surface, EGL_HEIGHT, &h))
@@ -200,7 +257,7 @@ private:
             gpu->draw(a, b, frame.phase, w, h);
             if (pct) {
                 if (!hud) hud.reset(new Hud(assets));
-                hud->draw(w, h, pct, out_rate.load(), now);
+                hud->draw(w, h, pct, out_rate.load(), detected.load(), now);
             } else if (hud) hud.reset();
             if (!eglSwapBuffers(egl->display, egl->surface))
                 throw std::runtime_error("Could not present a game frame");
@@ -217,8 +274,8 @@ private:
                 if (generated) ++made;
             }
         }
-        Sample next{frame.newer, timing.next(frame.newer), 0.f};
-        if (next.newer >= 0) gpu->prepare(next, timing.split());
+        Sample next{frame.newer, timing->next(frame.newer), 0.f};
+        if (blend && next.newer >= 0) gpu->prepare(next, timing->split());
         if (!count_at) count_at = now;
         if (now - count_at >= 1000000000LL) {
             double sec = (now - count_at) / 1e9;
@@ -237,28 +294,32 @@ private:
     }
 
     void run() {
+        Egl ctx;
         try {
             {
                 std::lock_guard<std::mutex> guard(lock);
                 loop = ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
             }
             if (!loop) throw std::runtime_error("Cannot create render looper");
-            Egl ctx;
             ctx.open(window);
-            Gpu engine(assets, source, width, height, game_fps);
             egl = &ctx;
-            gpu = &engine;
+            gpu.reset(new Gpu(assets, source, width, height, game_fps));
+            if (!automatic) detected = game_fps;
             clock = AChoreographer_getInstance();
             if (!clock) throw std::runtime_error("Display vsync is unavailable");
             AChoreographer_postFrameCallback(clock, tick, this);
             while (live) {
-                if (ALooper_pollOnce(-1, nullptr, nullptr, nullptr) == ALOOPER_POLL_ERROR)
+                const int event = ALooper_pollOnce(-1, nullptr, nullptr, nullptr);
+                if (event == ALOOPER_POLL_ERROR)
                     fail("Render looper failed");
+                else if (event == ALOOPER_POLL_WAKE && live && sample_in.load(std::memory_order_relaxed))
+                    latch();
             }
-            hud.reset();
         } catch (const std::exception& e) {
             fail(e.what());
         }
+        hud.reset();
+        gpu.reset();
         std::lock_guard<std::mutex> guard(lock);
         loop = nullptr;
     }
@@ -273,7 +334,7 @@ Java_ge_nikka_interp_Player_open(JNIEnv* env, jclass, jobject res, jobject input
             input ? ASurfaceTexture_fromSurfaceTexture(env, input) : nullptr, ASurfaceTexture_release);
     std::unique_ptr<ANativeWindow, decltype(&ANativeWindow_release)> window(
             output ? ANativeWindow_fromSurface(env, output) : nullptr, ANativeWindow_release);
-    if (!assets || !source || !window || w <= 0 || h <= 0 || (fps != 30 && fps != 60) ||
+    if (!assets || !source || !window || w <= 0 || h <= 0 || (fps != 0 && (fps < 20 || fps > 185)) ||
             !(target >= 0.f && std::isfinite(target))) {
         if (!env->ExceptionCheck())
             env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), "Invalid render surface or rate");
@@ -307,6 +368,11 @@ Java_ge_nikka_interp_Player_hudRect(JNIEnv* env, jclass, jint w, jint h, jint pc
     jmethodID init = env->GetMethodID(rect, "<init>", "(IIII)V");
     if (!init) return nullptr;
     return env->NewObject(rect, init, box.pad, box.pad, box.pad + box.w, box.pad + box.h);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_ge_nikka_interp_Player_arrived(JNIEnv*, jclass, jlong handle) {
+    reinterpret_cast<Player*>(handle)->arrived();
 }
 
 extern "C" JNIEXPORT void JNICALL

@@ -7,7 +7,6 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Rect;
-import android.graphics.SurfaceTexture;
 import android.hardware.display.DisplayManager;
 import android.os.Bundle;
 import android.os.Handler;
@@ -32,11 +31,12 @@ public class GamePlay extends Activity implements SurfaceHolder.Callback, RootLi
     private final Handler ui = new Handler(Looper.getMainLooper());
     private int fps, srcW, srcH, edgeCap;
     private float hz;
+    private String app;
     private long player;
     private boolean ending;
     private SurfaceView view;
     private TextView status;
-    private SurfaceTexture texture;
+    private Player.Input texture;
     private Surface feed;
     private Display screen;
     private String ticket;
@@ -71,7 +71,8 @@ public class GamePlay extends Activity implements SurfaceHolder.Callback, RootLi
 
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        fps = getIntent().getIntExtra("fps", 60) == 30 ? 30 : 60;
+        fps = getIntent().getIntExtra("fps", 0);
+        app = Target.name(getIntent().getStringExtra("app"));
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         WindowManager.LayoutParams attr = getWindow().getAttributes();
         attr.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
@@ -85,9 +86,9 @@ public class GamePlay extends Activity implements SurfaceHolder.Callback, RootLi
         int sizeHz = modes.isEmpty() ? fps : modes.lastKey();
         if (mode != null) select(mode);
         if (hz > 0f) sizeHz = Math.round(hz);
-        int edge = getIntent().getIntExtra("edge", MainActivity.LOW_EDGE);
-        edgeCap = fps == 60 && sizeHz >= 120 ? MainActivity.LOW_EDGE : 1280;
-        if (edge == MainActivity.LOW_EDGE || edge == 1280) edgeCap = edge;
+        int edge = getIntent().getIntExtra("edge", MainActivity.NATIVE);
+        edgeCap = fps != 30 && sizeHz >= 120 ? MainActivity.LOW_EDGE : 1280;
+        if (edge == MainActivity.NATIVE || edge == MainActivity.LOW_EDGE || edge == 1280) edgeCap = edge;
         immerse();
         FrameLayout layout = new FrameLayout(this);
         view = new SurfaceView(this) {
@@ -104,7 +105,7 @@ public class GamePlay extends Activity implements SurfaceHolder.Callback, RootLi
         });
         layout.addView(view);
         status = new TextView(this);
-        status.setText("Starting Zenless Zone Zero… Allow root if prompted.");
+        status.setText("Starting " + Target.label(getPackageManager(), app) + "…");
         status.setGravity(Gravity.CENTER);
         status.setTextColor(Color.WHITE);
         status.setBackgroundColor(0xcc111917);
@@ -136,6 +137,7 @@ public class GamePlay extends Activity implements SurfaceHolder.Callback, RootLi
     }
 
     private int bufSide(int side, int edge) {
+        if (edgeCap == MainActivity.NATIVE) return side;
         float scale = Math.min(1f, (float)edgeCap / edge);
         return Math.max(2, Math.round(side * scale / 2f) * 2);
     }
@@ -150,13 +152,14 @@ public class GamePlay extends Activity implements SurfaceHolder.Callback, RootLi
         srcH = bufSide(viewH, edge);
         float scale = Math.max(srcW, srcH) / (float)edge;
         try {
-            texture = new SurfaceTexture(false);
+            texture = new Player.Input();
             texture.setDefaultBufferSize(srcW, srcH);
             feed = new Surface(texture);
             player = Player.open(getAssets(), texture, holder.getSurface(), srcW, srcH, fps, hz);
+            if (fps == 0) texture.watch(player);
             Player.overlay(player, getSharedPreferences("options", MODE_PRIVATE).getInt("overlay", MainActivity.HUD_SIZE));
             int dpi = Math.max(1, Math.round(getResources().getDisplayMetrics().densityDpi * scale));
-            ticket = FrameFeed.offer(feed, srcW, srcH, dpi, fps);
+            ticket = FrameFeed.offer(feed, srcW, srcH, dpi, fps == 0 ? 60 : fps, app);
             // Android allocates a range of 100000 UIDs to each user/profile.
             int user = android.os.Process.myUid() / 100000;
             link = new RootLink(getApplicationInfo().sourceDir, ticket, user, this);
@@ -268,6 +271,7 @@ public class GamePlay extends Activity implements SurfaceHolder.Callback, RootLi
         ui.removeCallbacks(check);
         FrameFeed.cancel(ticket);
         if (link != null) link.close();
+        if (texture != null) texture.unwatch();
         if (player != 0) Player.close(player);
         if (feed != null) feed.release();
         if (texture != null) texture.release();

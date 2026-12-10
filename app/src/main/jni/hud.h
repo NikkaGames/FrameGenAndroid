@@ -13,14 +13,14 @@ public:
     explicit Hud(AAssetManager* assets);
     ~Hud();
     void stamp(int64_t now);
-    void draw(int w, int h, int pct, int fps, int64_t now);
+    void draw(int w, int h, int pct, int fps, int input, int64_t now);
     struct Box { int pad, w, h; };
     static Box bounds(int w, int h, int pct);
 
 private:
     struct Color { unsigned char r, g, b, a; };
     struct Vertex { float x, y, u, v; Color color; };
-    static constexpr int width = 344, height = 157, samples = 150;
+    static constexpr int width = 344, height = 175, samples = 150;
     Meter meter;
     GLuint prog, tex;
     std::array<unsigned char, glyphs> advance;
@@ -32,5 +32,5 @@ private:
     void text(float x, float y, const char* str, float size, Color c);
     float extent(const char* str, float size) const;
     float average(int64_t now) const;
-    void build(int fps, int64_t now);
+    void build(int fps, int input, int64_t now);
 };

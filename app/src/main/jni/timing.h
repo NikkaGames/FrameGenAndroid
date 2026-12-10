@@ -17,12 +17,14 @@ class Timing {
 public:
     // A pan can span a repeated image while two newer captures are already queued.
     static constexpr int slots = 5;
-    Timing(int fps, float hz) : input(std::llround(1e9 / fps)), low_fps(fps == 30), period(input) {
+    static bool long_gap(int fps) { return fps <= 36; }
+    Timing(int fps, float hz) : input(std::llround(1e9 / fps)), low_fps(long_gap(fps)), period(input) {
         set_rate(hz);
         std::fill(gaps, gaps + window, input);
     }
 
     static float limit(float hz) { return std::min(hz, 185.f); }
+    bool can_mix() const { return output < input - input / 200; }
 
     void set_rate(float hz, float panel = 0.f) {
         const float target = limit(hz);
@@ -314,7 +316,7 @@ public:
         const int64_t snap = use_pts || repeats ? 1000 : std::min<int64_t>(1000000, step / 6);
         const int64_t elapsed = now - play_at;
         play_at = now;
-        if (!repeats && step >= period * 0.98 && span <= step + snap) {
+        if (!can_mix() || (!repeats && step >= period * 0.98 && span <= step + snap)) {
             played = pts[last % slots];
             prime = use_pts;
             return {last, last, 1.f};

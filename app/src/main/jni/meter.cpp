@@ -83,6 +83,7 @@ struct Sources {
 };
 
 struct Battery {
+    enum Pack { reported, series, separate };
     const std::string vendor = "/sys/class/oplus_chg/battery/battery_log_";
     const std::string header = line(vendor + "head");
     std::string supply;
@@ -97,43 +98,79 @@ struct Battery {
         }
     }
 
-    static bool gauge(const std::string& head, const std::string& row, Reading& v) {
-        const char* name = head.c_str();
+    static int cell_num(const std::string& path) {
+        unsigned char word[4];
+        FILE* f = std::fopen(path.c_str(), "rb");
+        if (!f) return 0;
+        bool valid = std::fread(word, 1, sizeof(word), f) == sizeof(word) &&
+                word[0] == 0 && word[1] == 0 && word[2] == 0;
+        std::fclose(f);
+        return valid && (word[3] == 1 || word[3] == 2) ? word[3] : 0;
+    }
+
+    static Pack topology() {
+        const std::string node = "/sys/class/oplus_mms/gauge/device/of_node/";
+        // OPlus' two series gauges report mean current, main voltage in the battery supply and sub voltage in the log.
+        if (cell_num(node + "oplus,gauge_ic_connect") == 1) return separate;
+        const char* prop = "/of_node/oplus,batt_num";
+        int cells = cell_num(node + "oplus,batt_num");
+        if (cells) return cells == 2 ? series : reported;
+        for (const auto& p : entries("/sys/bus/i2c/devices", "")) {
+            int n = cell_num(p + prop);
+            if (n && cells && n != cells) return reported;
+            if (n) cells = n;
+        }
+        return cells == 2 ? series : reported;
+    }
+
+    const Pack pack = header.empty() ? reported : topology();
+
+    static bool gauge(const std::string& head, const std::string& row, Pack pack, double sys_mv, Reading& v) {
+        const char* key = head.c_str();
         const char* field = row.c_str();
-        double mv = NAN, ma = NAN;
+        double high = NAN, low = NAN, ma = NAN;
         for (;;) {
-            const size_t key = std::strcspn(name, ","), len = std::strcspn(field, ",");
-            const bool volts = key == 7 && !std::strncmp(name, "vbat_mv", key);
-            const bool amps = key == 7 && !std::strncmp(name, "ibat_ma", key);
-            if (volts || amps) {
+            const size_t n = std::strcspn(key, ","), len = std::strcspn(field, ",");
+            double* out = nullptr;
+            if (n == 7 && !std::strncmp(key, "vbat_mv", n)) out = &high;
+            if (n == 11 && !std::strncmp(key, "vbat_min_mv", n)) out = &low;
+            if (n == 7 && !std::strncmp(key, "ibat_ma", n)) out = &ma;
+            if (out) {
                 char* end;
-                const double n = std::strtod(field, &end);
-                if (end == field || end != field + len || !std::isfinite(n)) return false;
-                if (volts) mv = n; else ma = n;
-                if (mv > 0. && std::isfinite(ma)) {
-                    // The OnePlus gauge reports negative current into the battery.
-                    v.bat_w = mv * std::abs(ma) / 1e6;
-                    v.flow = ma < 0. ? Flow::charge : (ma > 0. ? Flow::draw : Flow::idle);
-                    return true;
-                }
+                double value = std::strtod(field, &end);
+                if (end != field && end == field + len && std::isfinite(value)) *out = value;
             }
-            if (!name[key] || !field[len]) return false;
-            name += key + 1;
+            if (!key[n] || !field[len]) break;
+            key += n + 1;
             field += len + 1;
         }
+        if (!(high > 0.) || !std::isfinite(ma)) return false;
+        double mv = high;
+        // Some gauges expose a series pack voltage directly, others expose highest and lowest cell voltage.
+        if (sys_mv >= 6000.) mv = sys_mv;
+        else if (pack != reported && high < 6000.) {
+            const double first = pack == separate ? sys_mv : high;
+            if (!(first > 0.) || !(low > 0. && low < 6000.)) return false;
+            mv = first + low;
+        }
+        v.bat_w = mv * std::abs(ma) / 1e6;
+        v.flow = ma < 0. ? Flow::charge : (ma > 0. ? Flow::draw : Flow::idle);
+        return true;
     }
 
     void read(Reading& v) const {
-        if (!header.empty() && gauge(header, line(vendor + "content"), v)) return;
-        if (supply.empty()) return;
-        const double uw = number(supply + "/power_now");
+        double uw = supply.empty() ? NAN : number(supply + "/power_now");
         if (std::isfinite(uw) && uw != 0.) v.bat_w = std::abs(uw) / 1e6;
-        else if (header.empty() && line(supply + "/model_name") != "oplus battery") {
-            // Linux power_supply uses microvolts and microamps. The vendor gauge above uses mA.
-            const double uv = number(supply + "/voltage_now"), ua = number(supply + "/current_now");
-            if (uv > 0. && std::isfinite(ua)) v.bat_w = uv * std::abs(ua) / 1e12;
+        else {
+            double uv = supply.empty() ? NAN : number(supply + "/voltage_now");
+            // The OPlus MTK power supply exposes mV, the Qualcomm supply exposes µV.
+            double sys_mv = uv > 100000. ? uv / 1000. : uv;
+            if (!header.empty() && gauge(header, line(vendor + "content"), pack, sys_mv, v)) return;
+            if (supply.empty() || line(supply + "/model_name") == "oplus battery") return;
+            double ua = number(supply + "/current_now");
+            if (!(uv > 0.) || !std::isfinite(ua)) return;
+            v.bat_w = uv * std::abs(ua) / 1e12;
         }
-        if (!std::isfinite(v.bat_w)) return;
         const std::string status = line(supply + "/status");
         if (v.bat_w == 0.) v.flow = Flow::idle;
         else if (status == "Charging") v.flow = Flow::charge;

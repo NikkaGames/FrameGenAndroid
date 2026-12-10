@@ -5,7 +5,6 @@ import android.content.Context;
 import android.content.res.AssetManager;
 import android.graphics.Point;
 import android.graphics.Rect;
-import android.graphics.SurfaceTexture;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.os.Binder;
@@ -89,12 +88,12 @@ public final class GameHost {
             locked = Class.forName("android.view.IWindowManager").getMethod("isKeyguardLocked");
         }
 
-        boolean front(int panel, int user, boolean shade) throws Exception {
+        boolean front(int panel, int user, boolean shade, String app) throws Exception {
             for (Object task : (List<?>)list.invoke(service, panel)) {
                 ComponentName name = (ComponentName)top.get(task);
                 // An opaque shade can mark every application below it as occluded.
                 if (name != null && (visible.getBoolean(task) || shade))
-                    return userId.getInt(task) == user && RootSide.GAME.equals(name.getPackageName());
+                    return userId.getInt(task) == user && app.equals(name.getPackageName());
             }
             return false;
         }
@@ -104,7 +103,7 @@ public final class GameHost {
         SurfaceControl layer, root, mirror;
         SurfaceControl.Transaction tx;
         Surface surface, feed;
-        SurfaceTexture texture;
+        Player.Input texture;
         VirtualDisplay capture;
         Method crop;
         long player;
@@ -114,16 +113,16 @@ public final class GameHost {
         void open(Display panel, DisplayManager dm, Object window, AssetManager assets, Point size,
                   int edge, int fps, float hz) throws Exception {
             int id = panel.getDisplayId();
-            float ratio = Math.min(1f, edge / (float)Math.max(size.x, size.y));
-            w = Math.max(2, Math.round(size.x * ratio / 2) * 2);
-            h = Math.max(2, Math.round(size.y * ratio / 2) * 2);
+            float ratio = edge == MainActivity.NATIVE ? 1f : Math.min(1f, edge / (float)Math.max(size.x, size.y));
+            w = ratio == 1f ? size.x : Math.max(2, Math.round(size.x * ratio / 2) * 2);
+            h = ratio == 1f ? size.y : Math.max(2, Math.round(size.y * ratio / 2) * 2);
             DisplayMetrics metrics = new DisplayMetrics();
             panel.getRealMetrics(metrics);
-            texture = new SurfaceTexture(false);
+            texture = new Player.Input();
             texture.setDefaultBufferSize(w, h);
             feed = new Surface(texture);
             float captureHz = fps;
-            if (fps == 30) {
+            if (fps == 30 || fps == 0) {
                 // A divided mirror can miss a game pose between two capture scans.
                 // The panel can switch modes after launch. Sample changes on any supported scan.
                 for (Display.Mode mode : panel.getSupportedModes())
@@ -150,7 +149,7 @@ public final class GameHost {
             resize.invoke(tx, mirror, w / (float)size.x, h / (float)size.y);
             tx.setLayer(root, 1).reparent(mirror, root).setVisibility(mirror, true).setVisibility(root, true).apply();
 
-            layer = new SurfaceControl.Builder().setName("Interp ZZZ output").setBufferSize(w, h)
+            layer = new SurfaceControl.Builder().setName("FrameGenAndroid output").setBufferSize(w, h)
                     .setOpaque(true).build();
             String api = "android.view.accessibility.IAccessibilityManager";
             try {
@@ -164,6 +163,7 @@ public final class GameHost {
             tx.setLayer(layer, Integer.MAX_VALUE - 1).apply();
             surface = Surface.class.getConstructor(sc).newInstance(layer);
             player = Player.open(assets, texture, surface, w, h, fps, hz);
+            if (fps == 0) texture.watch(player);
             Log.i("InterpHost", "Game on display " + id + ", capture " + w + "x" + h);
         }
 
@@ -200,6 +200,7 @@ public final class GameHost {
             if (layer != null) layer.release();
             if (mirror != null) mirror.release();
             if (root != null) root.release();
+            if (texture != null) texture.unwatch();
             if (capture != null) capture.release();
             if (player != 0) Player.close(player);
             if (surface != null) surface.release();
@@ -211,6 +212,7 @@ public final class GameHost {
 
     private static final class GameWnd implements Consumer<List<?>> {
         final int panel;
+        final String app;
         final Object watch;
         final Method remove;
         final Field display, token, visible, name, bounds, focus, trusted;
@@ -218,7 +220,8 @@ public final class GameHost {
         volatile int state;
         volatile IllegalAccessException error;
 
-        GameWnd(int panel) throws Exception {
+        GameWnd(int panel, String app) throws Exception {
+            this.app = app;
             this.panel = panel;
             Class<?> cls = Class.forName("android.window.WindowInfosListenerForTest");
             Class<?> info = Class.forName(cls.getName() + "$WindowInfo");
@@ -252,7 +255,7 @@ public final class GameHost {
                         continue;
                     }
                     if (system) front = SHADE;
-                    else if (title.startsWith(RootSide.GAME + "/") || title.contains(" " + RootSide.GAME + "/"))
+                    else if (title.startsWith(app + "/") || title.contains(" " + app + "/"))
                         front = GAME;
                     break;
                 }
@@ -277,11 +280,11 @@ public final class GameHost {
         System.out.flush();
     }
 
-    private static void run(Context ctx, int user, int id, int fps, int pick, int edge, boolean launch)
+    private static void run(Context ctx, int user, int id, int fps, int pick, int edge, boolean launch, String app)
             throws Exception {
         if (Process.myUid() != 0) throw new IOException("Allow FrameGenAndroid in your root manager");
-        if (user < 0 || id < 0 || (fps != 30 && fps != 60) || pick < 0 || pick > 185 ||
-                (edge != 0 && edge != 960 && edge != 1280)) throw new IOException("Invalid session settings");
+        if (user < 0 || id < 0 || (fps != 0 && fps != 30 && fps != 60) || pick < 0 || pick > 185 ||
+                (edge != MainActivity.NATIVE && edge != 0 && edge != 960 && edge != 1280)) throw new IOException("Invalid session settings");
         DisplayManager dm = (DisplayManager)ctx.getSystemService(Context.DISPLAY_SERVICE);
         Display panel = dm.getDisplay(id);
         if (panel == null) throw new IOException("Output display disconnected");
@@ -291,10 +294,10 @@ public final class GameHost {
         float fixed = mode == null ? pick : mode.getRefreshRate();
         if (edge == 0) {
             int peak = modes.isEmpty() ? fps : modes.lastKey();
-            edge = fps == 60 && (pick == 0 ? peak : Math.round(fixed)) >= 120 ? 960 : 1280;
+            edge = fps != 30 && (pick == 0 ? peak : Math.round(fixed)) >= 120 ? 960 : 1280;
         }
         TopTask task = new TopTask();
-        final GameWnd windows = new GameWnd(id);
+        final GameWnd windows = new GameWnd(id, app);
         ModeVote vote = new ModeVote(id, mode);
         Display.Mode group = mode == null ? panel.getMode() : mode;
         Thread pipe = new Thread(new Runnable() {
@@ -320,7 +323,7 @@ public final class GameHost {
         Point size = new Point(), next = new Point();
         Output output = null;
         try {
-            if (launch) RootSide.launch(id, user);
+            if (launch) RootSide.launch(id, user, app);
             message("READY " + id);
             boolean waiting = false;
             float hz = fixed;
@@ -331,10 +334,10 @@ public final class GameHost {
                 long now = SystemClock.uptimeMillis();
                 if (windows.error != null) throw windows.error;
                 if (state == GameWnd.AWAY || (shade && output == null) || panel.getState() != Display.STATE_ON || Boolean.TRUE.equals(task.locked.invoke(task.window))
-                        || !task.front(id, user, shade)) {
+                        || !task.front(id, user, shade, app)) {
                     vote.set(false);
                     if (output != null) { output.close(); output = null; }
-                    if (!waiting) message("STATS Paused until ZZZ returns");
+                    if (!waiting) message("STATS Paused until the selected app returns");
                     waiting = true;
                     sampleAt = reportAt = 0;
                     hz = fixed;
@@ -394,7 +397,8 @@ public final class GameHost {
             scale = Integer.parseInt(args[6]);
             if (scale < 0 || scale > 200) throw new IOException("Invalid overlay scale");
             run(ctx, Integer.parseInt(args[0]), Integer.parseInt(args[1]), Integer.parseInt(args[2]),
-                    Integer.parseInt(args[3]), Integer.parseInt(args[4]), Boolean.parseBoolean(args[5]));
+                    Integer.parseInt(args[3]), Integer.parseInt(args[4]), Boolean.parseBoolean(args[5]),
+                    Target.name(args.length > 7 ? args[7] : null));
             message("END");
         } catch (Exception e) {
             Throwable why = e instanceof InvocationTargetException && e.getCause() != null ? e.getCause() : e;

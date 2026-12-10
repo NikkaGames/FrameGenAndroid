@@ -12,6 +12,7 @@ class Gpu {
 public:
     Gpu(AAssetManager* assets, ASurfaceTexture* source, int width, int height, int fps = 60);
     ~Gpu();
+    void reset();
     int64_t latch();
     void copy_to(int slot);
     void probe(int64_t frame, bool near = false, bool grid = false, bool wide = true, bool slow = false);

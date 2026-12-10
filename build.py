@@ -58,19 +58,19 @@ run(ndk / "ndk-build", "-j2", "NDK_PROJECT_PATH=" + str(src),
 
 with tempfile.TemporaryDirectory(dir=build) as directory:
     work = Path(directory)
+    apk = work / "unsigned.apk"
+    run(sdk / "aapt", "package", "-f", "-M", src / "AndroidManifest.xml", "-I", android, "-S",
+        src / "res", "-A", src / "assets", "--version-code", "33", "--version-name", "0.33", "-J", work, "-F", apk)
     classes = work / "classes"
     classes.mkdir()
     run(*java, "-jar", ecj, "-1.7", "-proc:none", "-encoding", "UTF-8", "-bootclasspath", android,
-        "-d", classes, *sorted((src / "java").rglob("*.java")))
+        "-d", classes, *sorted((src / "java").rglob("*.java")), *work.rglob("R.java"))
     jar = work / "app.jar"
     with zipfile.ZipFile(jar, "w") as archive:
         for path in classes.rglob("*.class"):
             archive.write(path, path.relative_to(classes))
     run(*java, "-cp", r8, "com.android.tools.r8.D8", "--thread-count", "2", "--min-api", "29",
         "--lib", android, "--output", work, jar)
-    apk = work / "unsigned.apk"
-    run(sdk / "aapt", "package", "-f", "-M", src / "AndroidManifest.xml", "-I", android, "-S",
-        src / "res", "-A", src / "assets", "--version-code", "32", "--version-name", "0.32", "-F", apk)
     with zipfile.ZipFile(apk, "a", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.write(work / "classes.dex", "classes.dex")
         lib = Path("lib/arm64-v8a/libinterp.so")

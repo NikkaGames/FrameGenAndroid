@@ -17,6 +17,7 @@ public final class PlaySvc extends Service implements RootLink.Monitor, SharedPr
     private static final int NOTICE = 1;
     static boolean running;
     private RootLink link;
+    private String appLabel;
     private NotificationManager notes;
     private SharedPreferences options;
 
@@ -37,8 +38,8 @@ public final class PlaySvc extends Service implements RootLink.Monitor, SharedPr
     private Notification notice(String text) {
         Intent stop = new Intent(this, PlaySvc.class).setAction("stop");
         PendingIntent end = PendingIntent.getService(this, 0, stop, PendingIntent.FLAG_IMMUTABLE);
-        return new Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_media_play)
-                .setContentTitle("ZZZ frame generation").setContentText(text).setOnlyAlertOnce(true)
+        return new Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.notice)
+                .setContentTitle(appLabel + " · Frame generation").setContentText(text).setOnlyAlertOnce(true)
                 .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setOngoing(true).addAction(android.R.drawable.ic_media_pause, "End session", end).build();
     }
@@ -51,12 +52,15 @@ public final class PlaySvc extends Service implements RootLink.Monitor, SharedPr
         boolean recover = (flags & (START_FLAG_REDELIVERY | START_FLAG_RETRY)) != 0;
         boolean launch = !recover && intent.getBooleanExtra("launch", true);
         if (link != null) link.close();
+        String target = Target.name(intent.getStringExtra("app") != null ? intent.getStringExtra("app") :
+                options.getString("app", RootSide.GAME));
+        appLabel = Target.label(getPackageManager(), target);
         running = true;
-        startForeground(NOTICE, notice(launch ? "Starting Zenless Zone Zero…" : "Waiting for ZZZ"));
+        startForeground(NOTICE, notice((launch ? "Starting " : "Waiting for ") + appLabel));
         link = new RootLink(getApplicationInfo(), android.os.Process.myUid() / 100000,
-                intent.getIntExtra("panel", 0), intent.getIntExtra("fps", 60),
-                intent.getIntExtra("hz", MainActivity.MAX), intent.getIntExtra("edge", MainActivity.LOW_EDGE),
-                launch, options.getInt("overlay", MainActivity.HUD_SIZE), this);
+                intent.getIntExtra("panel", 0), intent.getIntExtra("fps", 0),
+                intent.getIntExtra("hz", MainActivity.MAX), intent.getIntExtra("edge", MainActivity.NATIVE),
+                launch, options.getInt("overlay", MainActivity.HUD_SIZE), target, this);
         link.start();
         return START_REDELIVER_INTENT;
     }
