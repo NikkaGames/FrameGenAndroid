@@ -183,7 +183,7 @@ public final class RootSide {
     }
 
     private static void run(String key, int user) throws Exception {
-        if (Process.myUid() != 0 || user < 0) throw new IOException("Allow Interp in your root manager");
+        if (Process.myUid() != 0 || user < 0) throw new IOException("Allow FrameGenAndroid in your root manager");
         Looper.prepareMainLooper();
         Bundle cfg = GameDisp.acquire(key, user);
         if (cfg == null) throw new IOException("Missing game surface");

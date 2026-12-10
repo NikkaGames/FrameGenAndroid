@@ -279,7 +279,7 @@ public final class GameHost {
 
     private static void run(Context ctx, int user, int id, int fps, int pick, int edge, boolean launch)
             throws Exception {
-        if (Process.myUid() != 0) throw new IOException("Allow Interp in your root manager");
+        if (Process.myUid() != 0) throw new IOException("Allow FrameGenAndroid in your root manager");
         if (user < 0 || id < 0 || (fps != 30 && fps != 60) || pick < 0 || pick > 185 ||
                 (edge != 0 && edge != 960 && edge != 1280)) throw new IOException("Invalid session settings");
         DisplayManager dm = (DisplayManager)ctx.getSystemService(Context.DISPLAY_SERVICE);

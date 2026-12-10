@@ -6,7 +6,7 @@
     <uses-feature android:glEsVersion="0x00020000" android:required="true" />
     <uses-feature android:name="android.software.activities_on_secondary_displays" android:required="false" />
 
-    <application android:label="Interp" android:theme="@style/AppTheme" android:allowBackup="false">
+    <application android:label="FrameGenAndroid" android:theme="@style/AppTheme" android:allowBackup="false">
         <provider android:name=".FrameFeed" android:authorities="ge.nikka.interp.frames" android:exported="false" />
         <service android:name=".PlaySvc" android:exported="false" />
         <activity android:name=".GamePlay" android:screenOrientation="sensorLandscape"

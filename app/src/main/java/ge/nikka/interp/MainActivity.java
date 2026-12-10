@@ -223,7 +223,7 @@ public class MainActivity extends Activity implements AdapterView.OnItemSelected
         launch.setEnabled(installed && second);
         if (!installed) status.setText("Install the global edition (com.HoYoverse.Nap) to play.");
         else if (!second) status.setText("This device cannot launch games on a secondary display.");
-        else if (Build.VERSION.SDK_INT >= 34) status.setText("During play, the Interp notification shows frame rates and session controls.");
+        else if (Build.VERSION.SDK_INT >= 34) status.setText("During play, the FrameGenAndroid notification shows frame rates and session controls.");
         else status.setText("Allow root when prompted. During play, use Android Back for session controls.");
     }
 
