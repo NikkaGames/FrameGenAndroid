@@ -33,17 +33,29 @@ private:
     void pan_pass(int older, int newer);
     void regional(int older, int newer);
     void vectors(int older, int newer);
+    void exposure(int older, int newer);
     void edges();
     Sample prepared{-1, -1, 0.f};
-    enum Stage { empty, pan_done, map_done, vec_done } stage = empty;
+    enum Stage { empty, pan_done, map_done, vec_done, layer_ok } stage = empty;
     ASurfaceTexture* source;
     int width, height, tiles_x, tiles_y, fine_w, fine_h, patch_w, patch_h;
     int small_w, small_h, wide_w, wide_h, seed_w, seed_h, side_w, side_h;
+    int matte_w, matte_h;
     enum { patch0 = Timing::slots, small0 = 2 * Timing::slots, rows = 3 * Timing::slots,
-           wide_map, field, dense, edge_map, surface, seeds, paths, detail, costs, groups, rough,
+           wide_map, field, dense, edge_map, surface, seeds, paths, detail, scene, last_pan, evidence,
+           region, last_reg, matte, last_mat, mixture, costs, groups, rough,
            pan_map, thumb0, thumb1, anchor, trackrow, track0, external = track0 + Timing::slots };
     GLuint copy, pack, reduce, camera[3], plane, minimum, search, wide, flow, refine, edge, show, blit, front = 0;
     GLuint match = 0, sides = 0, support = 0;
+    GLuint survey = 0, smooth = 0, expose = 0, gather = 0, segment = 0, blend = 0;
+    GLint use_mask = -1, phase_at = -1;
+    uint64_t sequence = 0, serial[Timing::slots] = {};
+    int64_t stamp = 0, stamps[Timing::slots] = {};
+    struct History {
+        int older = 0;
+        uint64_t first = 0, last = 0;
+    } history, pending;
+    bool has_mask = false, new_mask = false;
     GLuint tex[external + 1] = {}, fbo[external] = {};
     GLint xform, blend_at, scan[3], min_side;
     bool grid_pan = false;

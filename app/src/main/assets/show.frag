@@ -49,7 +49,7 @@ vec4 compose(mediump vec3 rgb, mediump vec4 layer) {
 #endif
 }
 
-void main() {
+vec4 shade() {
     // The flow field is centred halfway between the two real frames.
     vec2 mid = uv;
     vec4 field = texture2D(flow, uv);
@@ -138,8 +138,7 @@ void main() {
     if (direct) {
         mediump vec3 delta = abs(a - b);
         mediump vec3 rgb = max(max(delta.r, delta.g), delta.b) < 0.002 ? a : mix(a, b, phase);
-        gl_FragColor = compose(rgb, foreground);
-        return;
+        return compose(rgb, foreground);
     }
     mediump vec3 rawA = texture2D(older, uv).rgb, rawB = texture2D(newer, uv).rgb;
     mediump vec3 delta = abs(rawA - rawB);
@@ -149,8 +148,7 @@ void main() {
         vec2 span = field.rg * pixel;
         if (!crossing || (max(diff(texture2D(newer, p).rgb, rawB), diff(texture2D(older, q).rgb, rawA)) > 0.04 &&
                 max(diff(texture2D(newer, uv + span).rgb, rawA), diff(texture2D(older, uv - span).rgb, rawB)) > 0.025)) {
-            gl_FragColor = compose(rawA, foreground);
-            return;
+            return compose(rawA, foreground);
         }
     } else {
         const mediump vec3 luma = vec3(0.25, 0.5, 0.25);
@@ -165,8 +163,7 @@ void main() {
             mediump float fromB = dot(texture2D(older, uv - span).rgb - rawB, luma);
             if (min(fromA, fromB) > change + 0.045 &&
                     min(diff(texture2D(newer, p).rgb, rawB), diff(texture2D(older, q).rgb, rawA)) > change + 0.018) {
-                gl_FragColor = compose(mix(rawA, rawB, phase), foreground);
-                return;
+                return compose(mix(rawA, rawB, phase), foreground);
             }
         }
     }
@@ -212,5 +209,87 @@ void main() {
         mediump float cut = clamp(0.58 + 1.5 * bias, 0.16, 0.84);
         weight = mix(phase, smoothstep(cut - 0.12, cut + 0.12, phase), smoothstep(0.05, 0.18, error));
     }
-    gl_FragColor = compose(mix(a, b, weight), foreground);
+    return compose(mix(a, b, weight), foreground);
+}
+
+#ifdef LONG_PAIR
+uniform bool has_mask;
+uniform sampler2D mixture, region, camera;
+
+vec4 recover(vec3 base) {
+    vec4 mass = texture2D(mixture, uv);
+    if (mass.a < 0.012) return vec4(0.0);
+    vec2 cam = motion(texture2D(camera, uv).rg), v = motion(texture2D(region, uv).rg);
+    cam = motion(texture2D(camera, uv + (0.5 - phase) * cam * pixel).rg);
+    v = motion(texture2D(region, uv + (0.5 - phase) * v * pixel).rg);
+    vec2 p = uv - phase * v * pixel, q = uv + (1.0 - phase) * v * pixel;
+    vec2 pa = uv - phase * cam * pixel, pb = uv + (1.0 - phase) * cam * pixel;
+    vec3 a = texture2D(older, pa).rgb, b = texture2D(newer, pb).rgb;
+    vec3 fa = texture2D(older, p).rgb, fb = texture2D(newer, q).rgb;
+    vec3 raw_a = texture2D(older, uv).rgb, raw_b = texture2D(newer, uv).rgb;
+    // Preserve stationary HUD edges when a neighbouring game pixel moves.
+    if (diff(raw_a, raw_b) < 0.012) {
+        vec2 dx = vec2(3.0, 1.0) * pixel, dy = vec2(-1.0, 3.0) * pixel;
+        vec3 ax = texture2D(older, uv + dx).rgb, ay = texture2D(older, uv + dy).rgb;
+        float ex = diff(ax, texture2D(newer, uv + dx).rgb);
+        float ey = diff(ay, texture2D(newer, uv + dy).rgb);
+        if (max(ex, ey) < 0.010) return vec4(mix(raw_a, raw_b, phase), 1.0);
+        if (diff(base, raw_a) < 0.012 &&
+            ((ex < 0.014 && diff(raw_a, ax) > 0.04) || (ey < 0.014 && diff(raw_a, ay) > 0.04)))
+            return vec4(0.0);
+    }
+    float alpha = clamp(mass.b / mass.a, 0.0, 1.0);
+    float bg_mix = clamp(mass.r / max(1.0 / 255.0, mass.a - mass.b), 0.0, 1.0);
+    float fg_mix = clamp(mass.g / max(1.0 / 255.0, mass.b), 0.0, 1.0);
+    float bg_err = diff(a, b), fg_err = diff(fa, fb);
+    if (alpha > 0.035 && alpha < 0.965) {
+        float ea = diff(fa, texture2D(newer, p + cam * pixel).rgb);
+        float eb = diff(fb, texture2D(older, q - cam * pixel).rgb);
+        float fit = (min(ea, eb) - fg_err) / (0.025 + min(ea, eb) + fg_err);
+        alpha += (2.0 * smoothstep(-0.24, 0.34, fit) - 1.0) * min(alpha, 1.0 - alpha) * 0.96;
+        fg_mix += min(fg_mix, 1.0 - fg_mix) * (eb - ea) / (0.05 + ea + eb);
+    }
+    bg_mix = mix(bg_mix, smoothstep(0.29, 0.71, bg_mix), smoothstep(0.018, 0.08, bg_err));
+    vec3 rgb = mix(mix(a, b, bg_mix), mix(fa, fb, fg_mix), alpha);
+    float trust = smoothstep(0.16, 0.81, mass.a);
+    trust *= 1.0 - alpha * smoothstep(0.024, 0.14, fg_err);
+
+    // Agreement between the two real observations survives a low-confidence neighbouring cell.
+    float both = 1.0 - smoothstep(0.015, 0.062, bg_err);
+    float from_bg = min(diff(base, a), diff(base, b));
+    float clear = both * smoothstep(0.014, 0.085, min(fg_err, from_bg) - bg_err);
+    trust = max(trust, (1.0 - smoothstep(0.025, 0.22, alpha)) * clear * smoothstep(0.012, 0.11, mass.a));
+    if (alpha > 0.65 && fg_err < 0.085) {
+        float from_fg = min(diff(base, fa), diff(base, fb));
+        float crossed = smoothstep(0.008, 0.070, from_fg - from_bg);
+        float front_ok = (1.0 - smoothstep(0.018, 0.085, fg_err)) * smoothstep(0.65, 0.94, alpha);
+        trust = max(trust, crossed * front_ok * smoothstep(0.025, 0.16, mass.a));
+    }
+
+    // Measure the source preference relative to the ordinary blend at this output phase.
+    bool use_b = bg_mix > phase;
+    float pick = abs(bg_mix - phase) / max(1.0 / 255.0, use_b ? 1.0 - phase : phase);
+    if (alpha < 0.14 && pick > 0.52) {
+        vec2 occ = vec2(texture2D(region, pa).b, texture2D(region, pb).a);
+        float reveal = use_b ? occ.x - occ.y : occ.y - occ.x;
+        float visible = smoothstep(0.045, 0.18, reveal) * smoothstep(0.022, 0.12, bg_err);
+        vec3 seen_rgb = use_b ? b : a, hidden_rgb = use_b ? a : b;
+        float tint = diff(base, seen_rgb) - diff(base, hidden_rgb);
+        visible *= smoothstep(-0.016, 0.045, tint);
+        float uncover = (1.0 - smoothstep(0.025, 0.14, alpha)) * smoothstep(0.52, 0.92, pick);
+        trust = max(trust, uncover * visible * smoothstep(0.035, 0.17, mass.a));
+    }
+    return vec4(rgb, trust);
+}
+#endif
+
+void main() {
+    vec4 base = shade();
+#ifdef LONG_PAIR
+    if (has_mask) {
+        vec4 layer = recover(base.rgb);
+        base.rgb = mix(base.rgb, layer.rgb, layer.a);
+    }
+#endif
+    gl_FragColor = base;
 }

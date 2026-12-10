@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory(dir=build) as directory:
         "--lib", android, "--output", work, jar)
     apk = work / "unsigned.apk"
     run(sdk / "aapt", "package", "-f", "-M", src / "AndroidManifest.xml", "-I", android, "-S",
-        src / "res", "-A", src / "assets", "--version-code", "30", "--version-name", "0.30", "-F", apk)
+        src / "res", "-A", src / "assets", "--version-code", "31", "--version-name", "0.31", "-F", apk)
     with zipfile.ZipFile(apk, "a", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.write(work / "classes.dex", "classes.dex")
         lib = Path("lib/arm64-v8a/libinterp.so")
