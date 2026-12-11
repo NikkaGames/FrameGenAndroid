@@ -47,6 +47,8 @@ float hidden(sampler2D src, sampler2D dst, vec2 flow, vec2 cam, float side) {
 }
 
 float moving(sampler2D src, sampler2D dst, vec2 v, vec2 cam, vec2 past) {
+    // Both projections give the same patch loss, so the surface has no independent-motion weight.
+    if (all(equal(v, cam))) return 0.0;
     vec2 x = vec2(3.0, 1.0) * pixel, y = vec2(-1.0, 3.0) * pixel;
     Patch p = Patch(texture2D(src, uv).rgb, texture2D(src, uv + x).rgb, texture2D(src, uv + y).rgb);
     float stayed = loss(dst, p, uv + cam * pixel, x, y);

@@ -103,7 +103,9 @@ void main() {
             stride *= 0.5;
         }
         // Resolve single-pixel motion and match confidence from the original RGB frames.
-        score = fineCost(best);
+        if (all(equal(best, camera))) score = camCost;
+        else if (all(equal(best, pick))) score = seedCost;
+        else score = fineCost(best);
         fine(vec2(0.0), best, score);
         vec2 base = best;
         fine(base + vec2(1.0, 0.0), best, score);
