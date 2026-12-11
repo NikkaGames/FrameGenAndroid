@@ -1233,7 +1233,8 @@ void Gpu::draw(int older, int newer, float phase, int out_w, int out_h, bool reu
     const bool guided = resolve && !real && (w > 1.2f * map_w || h > 1.2f * map_h);
     auto screen = [&]() {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        glClear(GL_COLOR_BUFFER_BIT);
+        // The opaque output quad covers the viewport. Only letterbox bars need clearing.
+        if (w != out_w || h != out_h) glClear(GL_COLOR_BUFFER_BIT);
         glViewport((out_w - w) / 2, (out_h - h) / 2, w, h);
     };
     if (real) {
