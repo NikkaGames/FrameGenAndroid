@@ -30,6 +30,8 @@ A C++ render thread acquires frames from an Android `SurfaceTexture`. During aut
 
 At 36 FPS or below, the renderer fits a projective camera transform from tracked features. It also uses the preceding capture to distinguish moving foreground objects from newly visible scenery. The 960 px and 1280 px capture settings retain direct shading. Larger captures use a 960 px motion grid. On GPUs with vertex texture sampling, coherent camera pans reuse a midpoint field with quarter-pixel displacements and source weights. During independently moving foreground animations, the renderer recalculates visibility at each output timestamp. Native capture and presentation keep their full pixel dimensions. Interpolation typically buffers about two game frames.
 
+On compatible OpenGL ES 3.1 GPUs, compute shaders evaluate motion candidates in parallel. They accelerate foreground tracking at low input rates and regional motion searches at higher input rates. The fragment-shader search supports devices without this compute path.
+
 ## Build
 
 The project uses the AIDE layout, Android Gradle Plugin 3.5.0, Java 7 source compatibility, and `ndk-build` for the ARM64 library. Open the project in AIDE or run the Termux build from the repository root.

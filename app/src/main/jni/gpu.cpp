@@ -1,9 +1,11 @@
 #include "gpu.h"
 #include <EGL/egl.h>
+#include <GLES3/gl31.h>
 #include <GLES2/gl2ext.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cstdio>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -40,9 +42,23 @@ GLuint shader(GLenum type, const std::string& code) {
     if (!ok) {
         char msg[1024] = {};
         glGetShaderInfoLog(id, sizeof(msg), nullptr, msg);
+        glDeleteShader(id);
         throw std::runtime_error(std::string("Shader compile failed: ") + msg);
     }
     return id;
+}
+
+GLuint link_prog(GLuint prog) {
+    glLinkProgram(prog);
+    GLint ok = 0;
+    glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char msg[1024] = {};
+        glGetProgramInfoLog(prog, sizeof(msg), nullptr, msg);
+        glDeleteProgram(prog);
+        throw std::runtime_error(std::string("Shader link failed: ") + msg);
+    }
+    return prog;
 }
 
 GLuint program(GLuint vert, const std::string& frag) {
@@ -53,33 +69,109 @@ GLuint program(GLuint vert, const std::string& frag) {
     glBindAttribLocation(prog, 0, "point");
     glBindAttribLocation(prog, 1, "pos_uv");
     glBindAttribLocation(prog, 2, "tint");
-    glLinkProgram(prog);
     glDeleteShader(fs);
-    GLint ok = 0;
-    glGetProgramiv(prog, GL_LINK_STATUS, &ok);
-    if (!ok) {
-        char msg[1024] = {};
-        glGetProgramInfoLog(prog, sizeof(msg), nullptr, msg);
-        throw std::runtime_error(std::string("Shader link failed: ") + msg);
-    }
-    return prog;
+    return link_prog(prog);
 }
 
-void bind_tex(GLenum target, GLuint id) {
+void bind_tex(GLenum target, GLuint id, GLint filter = GL_LINEAR) {
     glBindTexture(target, id);
-    glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(target, GL_TEXTURE_MIN_FILTER, filter);
+    glTexParameteri(target, GL_TEXTURE_MAG_FILTER, filter);
     glTexParameteri(target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+}
+
+GLuint shader_pair(const std::string& vertex, const std::string& frag) {
+    GLuint vert = shader(GL_VERTEX_SHADER, vertex);
+    try {
+        GLuint prog = program(vert, frag);
+        glDeleteShader(vert);
+        return prog;
+    } catch (...) {
+        glDeleteShader(vert);
+        throw;
+    }
 }
 }
 
 GLuint load_gl(AAssetManager* assets, const char* vertex, const char* frag) {
-    GLuint vert = shader(GL_VERTEX_SHADER, read_src(assets, vertex));
-    GLuint prog = program(vert, read_src(assets, frag));
-    glDeleteShader(vert);
-    return prog;
+    return shader_pair(read_src(assets, vertex), read_src(assets, frag));
 }
+
+struct Gpu::Search {
+    GLuint pass = 0, picks = 0, centers = 0;
+    int width, height;
+
+    Search(int w, int h) : width(w), height(h) {}
+
+    ~Search() {
+        if (centers) glDeleteTextures(1, &centers);
+        if (picks) glDeleteTextures(1, &picks);
+        if (pass) glDeleteProgram(pass);
+    }
+
+    void storage(GLuint& id, GLenum format) const {
+        glGenTextures(1, &id);
+        bind_tex(GL_TEXTURE_2D, id, GL_NEAREST);
+        glTexStorage2D(GL_TEXTURE_2D, 1, format, width, height);
+        if (glGetError() != GL_NO_ERROR) throw std::runtime_error("Cannot allocate search texture");
+    }
+
+    void open(AAssetManager* assets, const std::string& code, bool slow, float dx, float dy) {
+        GLuint cs = shader(GL_COMPUTE_SHADER, "#version 310 es\n#define texture2D texture\n" + code);
+        GLuint prog = glCreateProgram();
+        glAttachShader(prog, cs);
+        glDeleteShader(cs);
+        pass = link_prog(prog);
+        glUseProgram(pass);
+        glUniform1i(glGetUniformLocation(pass, "centers"), 8);
+        glUniform2f(glGetUniformLocation(pass, "pixel"), dx, dy);
+        if (slow) {
+            glUniform1i(glGetUniformLocation(pass, "older"), 0);
+            glUniform1i(glGetUniformLocation(pass, "newer"), 1);
+            glUniform1i(glGetUniformLocation(pass, "paths"), 3);
+            glUniform1i(glGetUniformLocation(pass, "camera"), 4);
+            glUniform1i(glGetUniformLocation(pass, "pose"), 5);
+            storage(picks, GL_RGBA8);
+        } else {
+            glUniform1i(glGetUniformLocation(pass, "rows"), 0);
+            glUniform1i(glGetUniformLocation(pass, "colorA"), 2);
+            glUniform1i(glGetUniformLocation(pass, "colorB"), 3);
+            glUniform1f(glGetUniformLocation(pass, "lane"), 1.f / (row_count * width));
+        }
+        // Preserve the rasterizer's sample centers. Recomputing them can break a close match.
+        storage(centers, GL_RGBA32F);
+        GLuint draw = shader_pair("#version 300 es\n#define attribute in\n#define varying out\n" +
+                                  read_src(assets, "quad.vert"), read_src(assets, "center.frag"));
+        GLuint target = 0;
+        glGenFramebuffers(1, &target);
+        glBindFramebuffer(GL_FRAMEBUFFER, target);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, centers, 0);
+        bool ready = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        if (ready) {
+            glUseProgram(draw);
+            glViewport(0, 0, width, height);
+            glEnableVertexAttribArray(0);
+            glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            ready = glGetError() == GL_NO_ERROR;
+        }
+        glDeleteFramebuffers(1, &target);
+        glDeleteProgram(draw);
+        if (!ready) throw std::runtime_error("Cannot render search coordinates");
+    }
+
+    void run(GLuint dest) const {
+        glUseProgram(pass);
+        glActiveTexture(GL_TEXTURE8);
+        glBindTexture(GL_TEXTURE_2D, centers);
+        // A preceding draw can still be reading the map that this dispatch overwrites.
+        glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+        glBindImageTexture(0, dest, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
+        glDispatchCompute(width, height, 1);
+        glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT);
+    }
+};
 
 struct Gpu::Query {
     PFNGLGENQUERIESEXTPROC gen = nullptr;
@@ -193,6 +285,7 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
       side_w((map_w + 6) / 7), side_h((map_h + 6) / 7), matte_w((map_w + 5) / 6), matte_h((map_h + 5) / 6),
       guide_w((4 * map_w + 2) / 5), guide_h((4 * map_h + 2) / 5) {
     const float dx = 1.f / map_w, dy = 1.f / map_h;
+    glDisable(GL_DITHER); // Search coordinates and motion codes must survive a render pass.
     GLuint vert = shader(GL_VERTEX_SHADER, read_src(assets, "quad.vert"));
     copy = program(vert, read_src(assets, "copy.frag"));
     pack = program(vert, read_src(assets, "patch.frag"));
@@ -251,7 +344,28 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
             view_at = glGetUniformLocation(show, "map_pass");
         }
     }
+    const std::string scorer = slow ? motion_src("object.glsl") : "";
+    const std::string obj_src = slow ? scorer + read_src(assets, "object.frag") : "";
+    const char* ver = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+    const char* ext = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+    int major = 0, minor = 0;
+    if (ext && std::strstr(ext, "GL_EXT_color_buffer_float") &&
+            ver && std::sscanf(ver, "OpenGL ES %d.%d", &major, &minor) == 2 &&
+            (major > 3 || (major == 3 && minor >= 1))) {
+        candidates.reset(new Search(slow ? seed_w : wide_w, slow ? seed_h : wide_h));
+        try {
+            // Long pairs retain raster rounding for fractional vectors. Only their candidate index is stored.
+            const std::string code = slow ? scorer + read_src(assets, "object.comp") :
+                    "#define WIDE_GRID\n" + motion_src("wide.frag") + read_src(assets, "wide.comp");
+            candidates->open(assets, code, slow, dx, dy);
+            if (slow) object = program(vert, "#define GROUP_PICK\n" + obj_src);
+        } catch (const std::runtime_error& e) {
+            std::fprintf(stderr, "Motion compute unavailable: %s\n", e.what());
+            candidates.reset();
+        }
+    }
     if (slow) {
+        if (!candidates) object = program(vert, obj_src);
         const std::string pose_src = read_src(assets, "project.frag");
         curve = program(vert, motion_src("curve.frag"));
         glUseProgram(curve);
@@ -278,7 +392,6 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
         match = program(vert, motion_src("match.frag"));
         sides = program(vert, motion_src("sides.frag"));
         support = program(vert, motion_src("detail.frag"));
-        object = program(vert, motion_src("object.frag"));
         front = program(vert, motion_src("front.frag"));
         survey = program(vert, motion_src("scene.frag"));
         smooth = program(vert, motion_src("smooth.frag"));
@@ -310,6 +423,7 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
         glUniform1i(glGetUniformLocation(front, "detail"), 4);
         glUniform2f(glGetUniformLocation(front, "pixel"), dx, dy);
         glUseProgram(object);
+        glUniform1i(glGetUniformLocation(object, "picks"), 2);
         glUniform1i(glGetUniformLocation(object, "paths"), 3);
         glUniform1i(glGetUniformLocation(object, "camera"), 4);
         glUniform1i(glGetUniformLocation(object, "pose"), 5);
@@ -476,13 +590,13 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         }
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        if (i == wide_map && !slow && candidates) glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, tw, th);
+        else glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
         glBindFramebuffer(GL_FRAMEBUFFER, fbo[i]);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex[i], 0);
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
             throw std::runtime_error("Incomplete GPU frame buffer");
     }
-    glDisable(GL_DITHER); // The motion texture encodes zero with an exact RGBA8 value.
     glBindFramebuffer(GL_FRAMEBUFFER, fbo[wide_map]);
     glClearColor(128.f / 255.f, 128.f / 255.f, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
@@ -799,12 +913,17 @@ void Gpu::regional(int older, int newer) {
     glBindTexture(GL_TEXTURE_2D, tex[surface]);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
-    glBindFramebuffer(GL_FRAMEBUFFER, fbo[wide_map]);
-    glViewport(0, 0, wide_w, wide_h);
-    glUseProgram(wide);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex[rows]);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    if (candidates && !match) {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        candidates->run(tex[wide_map]);
+    } else {
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo[wide_map]);
+        glViewport(0, 0, wide_w, wide_h);
+        glUseProgram(wide);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
     if (match) {
         glBindFramebuffer(GL_FRAMEBUFFER, fbo[seeds]);
         glViewport(0, 0, seed_w, seed_h);
@@ -918,11 +1037,16 @@ void Gpu::edges() {
         // The directional search has consumed its seeds. Reuse the attachment before committing the pair.
         glBindFramebuffer(GL_FRAMEBUFFER, fbo[seeds]);
         glViewport(0, 0, seed_w, seed_h);
-        glUseProgram(object);
         glActiveTexture(GL_TEXTURE4);
         glBindTexture(GL_TEXTURE_2D, tex[pan_map]);
         glActiveTexture(GL_TEXTURE5);
         glBindTexture(GL_TEXTURE_2D, tex[pose]);
+        if (candidates) {
+            candidates->run(candidates->picks);
+            glActiveTexture(GL_TEXTURE2);
+            glBindTexture(GL_TEXTURE_2D, candidates->picks);
+        }
+        glUseProgram(object);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         glBindFramebuffer(GL_FRAMEBUFFER, fbo[anchor]);
         glViewport(0, 0, small_w, small_h);

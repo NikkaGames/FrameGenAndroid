@@ -1,0 +1,65 @@
+layout(local_size_x = 81) in;
+layout(binding = 0, rgba8) writeonly uniform highp image2D field;
+uniform highp sampler2D centers;
+shared vec2 base, alt, nearby, best;
+shared float score, costs[81];
+
+vec2 offset_at(int i, float side) {
+    return vec2(mod(float(i), side), floor(float(i) / side)) - floor(side * 0.5);
+}
+
+void scan_box(vec2 origin, vec3 a, vec3 b, vec3 c, vec3 e) {
+    int id = int(gl_LocalInvocationIndex);
+    costs[id] = detail(origin + offset_at(id, 9.0), a, b, c, e);
+    memoryBarrierShared();
+    barrier();
+    if (id == 0) {
+        // Strict comparisons retain the first displacement with the minimum cost.
+        for (int i = 0; i < 81; ++i) {
+            if (costs[i] < score) { score = costs[i]; best = origin + offset_at(i, 9.0); }
+        }
+    }
+    memoryBarrierShared();
+    barrier();
+}
+
+void main() {
+    ivec2 cell = ivec2(gl_WorkGroupID.xy);
+    int id = int(gl_LocalInvocationIndex);
+    uv = texelFetch(centers, cell, 0).xy;
+    vec4 mid = texture2D(rows, uv);
+    if (mid.b > 0.9) {
+        if (id == 0) imageStore(field, cell, vec4(mid.rg, 0.0, 1.0));
+        return;
+    }
+    vec3 a = texture2D(colorA, uv).rgb;
+    vec3 b = texture2D(colorA, uv + vec2(19.0, 11.0) * pixel).rgb;
+    vec3 c = texture2D(colorA, uv + vec2(-13.0, 21.0) * pixel).rgb;
+    vec3 e = texture2D(colorA, uv + vec2(7.0, -19.0) * pixel).rgb;
+    if (id == 0) {
+        seeds(base, alt);
+        best = base;
+        score = detail(base, a, b, c, e);
+    }
+    memoryBarrierShared();
+    barrier();
+    if (score > 0.002) scan_box(base, a, b, c, e);
+    if (score > 0.002) scan_box(alt, a, b, c, e);
+    if (score > 0.015) {
+        if (id < 9) costs[id] = detail(8.0 * offset_at(id, 3.0), a, b, c, e);
+        memoryBarrierShared();
+        barrier();
+        if (id == 0) {
+            nearby = vec2(0.0);
+            float low = costs[4];
+            for (int i = 0; i < 9; ++i) {
+                if (costs[i] < low) { low = costs[i]; nearby = 8.0 * offset_at(i, 3.0); }
+            }
+            if (low < score) { score = low; best = nearby; }
+        }
+        memoryBarrierShared();
+        barrier();
+        if (score > 0.002) scan_box(nearby, a, b, c, e);
+    }
+    if (id == 0) imageStore(field, cell, vec4((128.0 + rawVec(best)) / 255.0, 0.0, 1.0));
+}

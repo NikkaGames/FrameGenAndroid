@@ -5,5 +5,5 @@ LOCAL_SRC_FILES := gpu.cpp player.cpp hud.cpp meter.cpp
 LOCAL_CPPFLAGS := -std=c++14 -Wall -Wextra -Werror
 LOCAL_CPP_FEATURES := exceptions
 LOCAL_LDFLAGS := -Wl,-z,max-page-size=16384
-LOCAL_LDLIBS := -landroid -lEGL -lGLESv2 -ldl -llog
+LOCAL_LDLIBS := -landroid -lEGL -lGLESv3 -ldl -llog
 include $(BUILD_SHARED_LIBRARY)

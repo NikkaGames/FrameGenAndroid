@@ -1,0 +1,32 @@
+layout(local_size_x = 64) in;
+layout(binding = 0, rgba8) writeonly uniform highp image2D picks;
+uniform highp sampler2D centers;
+shared float scores[64];
+shared vec2 drift;
+shared int active_cell;
+
+void main() {
+    ivec2 cell = ivec2(gl_WorkGroupID.xy);
+    vec2 uv = texelFetch(centers, cell, 0).xy;
+    int id = int(gl_LocalInvocationIndex);
+    if (id == 0) {
+        vec2 cam;
+        active_cell = active_at(uv, cam) ? 1 : 0;
+        drift = cam;
+    }
+    memoryBarrierShared();
+    barrier();
+    if (active_cell == 0) {
+        if (id == 0) imageStore(picks, cell, vec4(1.0));
+        return;
+    }
+    if (id < 59) scores[id] = score_at(uv, choice(uv, id), drift);
+    memoryBarrierShared();
+    barrier();
+    if (id == 0) {
+        // Ten directional candidates precede the 7 x 7 grid. Earlier ties win in the raster search.
+        int best = 0;
+        for (int i = 1; i < 59; ++i) if (scores[i] > scores[best]) best = i;
+        imageStore(picks, cell, vec4(float(best) / 255.0, 0.0, 0.0, 0.0));
+    }
+}

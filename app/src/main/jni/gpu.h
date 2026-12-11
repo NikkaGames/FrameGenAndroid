@@ -25,6 +25,8 @@ public:
     void draw(int older, int newer, float phase, int out_w, int out_h);
 
 private:
+    struct Search;
+    std::unique_ptr<Search> candidates;
     struct Query;
     std::unique_ptr<Query> query;
     void stride(int64_t frame, bool grid);

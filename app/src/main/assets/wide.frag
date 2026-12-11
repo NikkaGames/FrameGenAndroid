@@ -1,4 +1,8 @@
+#ifdef WIDE_GRID
+vec2 uv;
+#else
 varying vec2 uv;
+#endif
 uniform highp sampler2D rows;
 uniform sampler2D colorA;
 uniform sampler2D colorB;
@@ -35,6 +39,17 @@ void rank(vec2 bytes, float row, inout vec2 best, inout vec2 alt, inout float sc
     }
 }
 
+void seeds(out vec2 best, out vec2 alt) {
+    float score = 1024.0, second = 1024.0;
+    best = vec2(0.0); alt = vec2(0.0);
+    for (int y = -18; y <= 18; ++y) {
+        vec4 bytes = floor(texture2D(rows, uv + vec2(float(y) * lane, 0.0)) * 255.0 + 0.5);
+        rank(bytes.rg, float(y), best, alt, score, second);
+        rank(bytes.ba, float(y), best, alt, score, second);
+    }
+}
+
+#ifndef WIDE_GRID
 void main() {
     vec4 mid = texture2D(rows, uv);
     // Search rows agree on this marker when the previous vector fits the current RGB frames.
@@ -42,19 +57,14 @@ void main() {
         gl_FragColor = vec4(mid.rg, 0.0, 1.0);
         return;
     }
-    float score = 1024.0, second = 1024.0;
-    vec2 best = vec2(0.0), alt = vec2(0.0);
-    for (int y = -18; y <= 18; ++y) {
-        vec4 bytes = floor(texture2D(rows, uv + vec2(float(y) * lane, 0.0)) * 255.0 + 0.5);
-        rank(bytes.rg, float(y), best, alt, score, second);
-        rank(bytes.ba, float(y), best, alt, score, second);
-    }
+    vec2 best, alt;
+    seeds(best, alt);
     vec3 a = texture2D(colorA, uv).rgb;
     vec3 b = texture2D(colorA, uv + vec2(19.0, 11.0) * pixel).rgb;
     vec3 c = texture2D(colorA, uv + vec2(-13.0, 21.0) * pixel).rgb;
     vec3 e = texture2D(colorA, uv + vec2(7.0, -19.0) * pixel).rgb;
     vec2 base = best;
-    score = detail(best, a, b, c, e);
+    float score = detail(best, a, b, c, e);
     if (score > 0.002) refine(base, a, b, c, e, best, score);
     if (score > 0.002) refine(alt, a, b, c, e, best, score);
     if (score > 0.015) {
@@ -72,3 +82,4 @@ void main() {
     }
     gl_FragColor = vec4((128.0 + rawVec(best)) / 255.0, 0.0, 1.0);
 }
+#endif
