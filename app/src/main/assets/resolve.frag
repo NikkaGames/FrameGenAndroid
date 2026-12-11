@@ -5,6 +5,21 @@ uniform vec2 pixel, texel, guide_px;
 uniform float phase;
 const mediump vec3 luma = vec3(0.25, 0.5, 0.25);
 
+#ifdef EDGE_MASK
+uniform sampler2D pins;
+
+float edge_tag() {
+    float word = floor(texture2D(pins, uv).r * 255.0 + 0.5);
+    vec2 cell = mod(floor(uv / texel), 2.0);
+    return mod(floor(word / exp2(2.0 * (cell.x + 2.0 * cell.y))), 4.0);
+}
+
+mediump vec3 fixed_at() {
+    mediump vec3 a = texture2D(older, uv).rgb, b = texture2D(newer, uv).rgb;
+    return mix(a, b, phase);
+}
+#endif
+
 #ifdef PAN_OUT
 vec2 move_uv(vec4 cell) {
     vec4 code = floor(cell * 255.0 + 0.5);
@@ -42,6 +57,14 @@ void main() {
     bool left = all(greaterThanEqual(p, margin)) && all(lessThanEqual(p, 1.0 - margin));
     bool right = all(greaterThanEqual(q, margin)) && all(lessThanEqual(q, 1.0 - margin));
     if (left != right) w = right ? 1.0 : 0.0;
+#ifdef EDGE_MASK
+    float tag = edge_tag();
+    if (tag != 3.0) {
+        bool pin = (!left && !right) || tag != 0.0;
+        gl_FragColor = vec4(pin ? fixed_at() : mix(a, b, w), 1.0);
+        return;
+    }
+#endif
     mediump vec3 ra = texture2D(older, uv).rgb, rb = texture2D(newer, uv).rgb;
     mediump float still = dot(abs(ra - rb), luma);
     bool pin = !left && !right;
@@ -77,6 +100,14 @@ void main() {
         mediump vec3 a = texture2D(older, pair.xy).rgb, b = texture2D(newer, pair.zw).rgb;
         rgb = mix(a, b, w) + (255.0 * field - 128.0) / 127.0;
     }
+#ifdef EDGE_MASK
+    float tag = edge_tag();
+    if (tag != 3.0) {
+        bool pin = tag == 2.0 || (tag == 1.0 && model != front_id);
+        gl_FragColor = vec4(pin ? fixed_at() : clamp(rgb, 0.0, 1.0), 1.0);
+        return;
+    }
+#endif
     mediump vec3 ra = texture2D(older, uv).rgb, rb = texture2D(newer, uv).rgb;
     mediump float still = dot(abs(ra - rb), luma);
 #ifdef GL_OES_standard_derivatives

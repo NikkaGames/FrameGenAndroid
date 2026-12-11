@@ -173,6 +173,41 @@ struct Gpu::Search {
     }
 };
 
+struct Gpu::Pins {
+    GLuint build = 0, grid = 0, target = 0, pass = 0, pan = 0;
+    GLint phase = -1, pan_at = -1;
+    uint64_t first = 0, last = 0;
+
+    ~Pins() {
+        for (GLuint id : {build, pass, pan}) if (id) glDeleteProgram(id);
+        glDeleteFramebuffers(1, &target);
+        glDeleteTextures(1, &grid);
+    }
+
+    void open(AAssetManager* assets, GLuint vert, GLuint guide_vs, const std::string& display,
+              bool pair_map, int w, int h) {
+        build = program(vert, read_src(assets, "pins.frag"));
+        glUseProgram(build);
+        glUniform1i(glGetUniformLocation(build, "newer"), 1);
+        glUniform2f(glGetUniformLocation(build, "texel"), 1.f / w, 1.f / h);
+        glGenTextures(1, &grid);
+        bind_tex(GL_TEXTURE_2D, grid, GL_NEAREST);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_R8, w / 2, h / 2);
+        glGenFramebuffers(1, &target);
+        glBindFramebuffer(GL_FRAMEBUFFER, target);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, grid, 0);
+        GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        if (glGetError() != GL_NO_ERROR || !target || status != GL_FRAMEBUFFER_COMPLETE)
+            throw std::runtime_error("Cannot allocate edge mask");
+        pass = program(guide_vs, "#define EDGE_MASK\n" + display);
+        phase = glGetUniformLocation(pass, "phase");
+        if (pair_map) {
+            pan = program(guide_vs, "#define PAN_OUT\n#define EDGE_MASK\n" + display);
+            pan_at = glGetUniformLocation(pan, "phase");
+        }
+    }
+};
+
 struct Gpu::Query {
     PFNGLGENQUERIESEXTPROC gen = nullptr;
     PFNGLDELETEQUERIESEXTPROC del = nullptr;
@@ -313,30 +348,39 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
     }
     // The longest fragment program uses eight samplers. The vertex camera lookup counts separately.
     const bool pair_map = vert_tex > 0 && all_tex >= 9;
+    const char* ver = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+    const char* ext = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+    int major = 0, minor = 0;
+    if (ver) std::sscanf(ver, "OpenGL ES %d.%d", &major, &minor);
     GLuint guide_vs = pair_map ? shader(GL_VERTEX_SHADER, range + read_src(assets, "guide.vert")) : vert;
     const std::string view_def = pair_map ? "#define PAIR_VIEW\n" : "";
     show = program(guide_vs, view_def + warp + motion_src("show.frag"));
+    auto bind_out = [&](GLuint pass, bool pan) {
+        glUseProgram(pass);
+        glUniform1i(glGetUniformLocation(pass, "older"), 0);
+        glUniform1i(glGetUniformLocation(pass, "newer"), 1);
+        glUniform1i(glGetUniformLocation(pass, "flow"), 2);
+        glUniform1i(glGetUniformLocation(pass, "guide"), 4);
+        glUniform1i(glGetUniformLocation(pass, "pins"), 5);
+        glUniform1i(glGetUniformLocation(pass, "front"), 3);
+        glUniform1i(glGetUniformLocation(pass, "pose"), 7);
+        glUniform2f(glGetUniformLocation(pass, "pixel"), dx, dy);
+        glUniform2f(glGetUniformLocation(pass, "texel"), 1.f / w, 1.f / h);
+        glUniform2f(glGetUniformLocation(pass, "guide_px"), 1.f / guide_w, 1.f / guide_h);
+        if (pair_map) {
+            // Only the selected quad reaches the fragment stage; each program carries its own sampling code.
+            glUniform1i(glGetUniformLocation(pass, "camera"), 6);
+            glUniform1i(glGetUniformLocation(pass, "map_pass"), pan ? 1 : 2);
+        }
+    };
+    std::string display;
     if (native_map) {
-        const std::string display = "#define WARP_PASS\n" + motion_src(slow ? "resolve.frag" : "sample.frag");
+        display = "#define WARP_PASS\n" + motion_src(slow ? "resolve.frag" : "sample.frag");
         resolve = program(guide_vs, display);
-        if (pair_map) pan_show = program(guide_vs, "#define PAN_OUT\n" + display);
-        for (GLuint pass : {resolve, pan_show}) {
-            if (!pass) continue;
-            glUseProgram(pass);
-            glUniform1i(glGetUniformLocation(pass, "older"), 0);
-            glUniform1i(glGetUniformLocation(pass, "newer"), 1);
-            glUniform1i(glGetUniformLocation(pass, "flow"), 2);
-            glUniform1i(glGetUniformLocation(pass, "guide"), 4);
-            glUniform1i(glGetUniformLocation(pass, "front"), 3);
-            glUniform1i(glGetUniformLocation(pass, "pose"), 7);
-            glUniform2f(glGetUniformLocation(pass, "pixel"), dx, dy);
-            glUniform2f(glGetUniformLocation(pass, "texel"), 1.f / w, 1.f / h);
-            glUniform2f(glGetUniformLocation(pass, "guide_px"), 1.f / guide_w, 1.f / guide_h);
-            if (pair_map) {
-                // Only the selected quad reaches the fragment stage; each program carries its own sampling code.
-                glUniform1i(glGetUniformLocation(pass, "camera"), 6);
-                glUniform1i(glGetUniformLocation(pass, "map_pass"), pass == pan_show ? 1 : 2);
-            }
+        bind_out(resolve, false);
+        if (pair_map) {
+            pan_show = program(guide_vs, "#define PAN_OUT\n" + display);
+            bind_out(pan_show, true);
         }
         fine_at = glGetUniformLocation(resolve, "phase");
         if (pair_map) {
@@ -346,11 +390,7 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
     }
     const std::string scorer = slow ? motion_src("object.glsl") : "";
     const std::string obj_src = slow ? scorer + read_src(assets, "object.frag") : "";
-    const char* ver = reinterpret_cast<const char*>(glGetString(GL_VERSION));
-    const char* ext = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
-    int major = 0, minor = 0;
     if (ext && std::strstr(ext, "GL_EXT_color_buffer_float") &&
-            ver && std::sscanf(ver, "OpenGL ES %d.%d", &major, &minor) == 2 &&
             (major > 3 || (major == 3 && minor >= 1))) {
         candidates.reset(new Search(slow ? seed_w : wide_w, slow ? seed_h : wide_h));
         try {
@@ -454,8 +494,6 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
     }
     blit = program(vert, read_src(assets, "blit.frag"));
     query.reset(new Query(assets, vert, Timing::long_gap(fps), map_w, map_h));
-    if (pair_map) glDeleteShader(guide_vs);
-    glDeleteShader(vert);
     glUseProgram(blit);
     glUniform1i(glGetUniformLocation(blit, "source"), 0);
     xform = glGetUniformLocation(copy, "xform");
@@ -607,6 +645,22 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
     glClearColor(0, 0, 0, 1);
     if (glGetError() != GL_NO_ERROR) throw std::runtime_error("GPU setup failed");
+    if (slow && native_map && major >= 3 && ext && std::strstr(ext, "GL_OES_standard_derivatives") &&
+            !(w % 2 || h % 2)) {
+        pins.reset(new Pins);
+        try {
+            pins->open(assets, vert, guide_vs, display, pair_map, w, h);
+            bind_out(pins->pass, false);
+            if (pins->pan) bind_out(pins->pan, true);
+            if (glGetError() != GL_NO_ERROR) throw std::runtime_error("Cannot bind edge mask");
+        } catch (const std::runtime_error& e) {
+            std::fprintf(stderr, "Edge mask unavailable: %s\n", e.what());
+            pins.reset();
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
+    if (pair_map) glDeleteShader(guide_vs);
+    glDeleteShader(vert);
     if (ASurfaceTexture_attachToGLContext(source, tex[external]) != 0)
         throw std::runtime_error("Could not attach the game texture");
     bind_tex(GL_TEXTURE_EXTERNAL_OES, tex[external]);
@@ -1113,7 +1167,7 @@ bool Gpu::finish(const Sample& pair) {
     return ready;
 }
 
-void Gpu::draw(int older, int newer, float phase, int out_w, int out_h) {
+void Gpu::draw(int older, int newer, float phase, int out_w, int out_h, bool reuse) {
     const bool real = older == newer || phase <= 0.f || phase >= 1.f;
     float scale = std::min(float(out_w) / width, float(out_h) / height);
     int w = std::lround(width * scale), h = std::lround(height * scale);
@@ -1188,15 +1242,29 @@ void Gpu::draw(int older, int newer, float phase, int out_w, int out_h) {
     }
     if (front && !first_mid) compose(phase, view_at >= 0 ? 2 : 0);
     else bind_pair(older, newer);
+    // The packed quad and the display derivative quad must cover the same four source pixels.
+    const bool cached = pins && reuse && out_w == width && out_h == height;
+    if (cached) {
+        if (pins->first != serial[older] || pins->last != serial[newer]) {
+            glBindFramebuffer(GL_FRAMEBUFFER, pins->target);
+            glViewport(0, 0, width / 2, height / 2);
+            glUseProgram(pins->build);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            pins->first = serial[older];
+            pins->last = serial[newer];
+        }
+        glActiveTexture(GL_TEXTURE5);
+        glBindTexture(GL_TEXTURE_2D, pins->grid);
+    }
     screen();
-    glUseProgram(resolve);
-    glUniform1f(fine_at, phase);
+    glUseProgram(cached ? pins->pass : resolve);
+    glUniform1f(cached ? pins->phase : fine_at, phase);
     glActiveTexture(GL_TEXTURE4);
     glBindTexture(GL_TEXTURE_2D, tex[guide]);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     if (pan_show) {
-        glUseProgram(pan_show);
-        glUniform1f(pan_at, phase);
+        glUseProgram(cached ? pins->pan : pan_show);
+        glUniform1f(cached ? pins->pan_at : pan_at, phase);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     }
 }

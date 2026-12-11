@@ -32,6 +32,8 @@ At 36 FPS or below, the renderer fits a projective camera transform from tracked
 
 On compatible OpenGL ES 3.1 GPUs, compute shaders evaluate motion candidates in parallel. They accelerate foreground tracking at low input rates and regional motion searches at higher input rates. The fragment-shader search supports devices without this compute path.
 
+The OpenGL ES renderer supports devices without an NPU. At low input rates, compatible OpenGL ES 3 GPUs can reuse stationary-edge decisions across outputs when the display and capture dimensions match and the output rate is at least three times the input rate. Pixels near a decision threshold use the original edge calculation.
+
 ## Build
 
 The project uses the AIDE layout, Android Gradle Plugin 3.5.0, Java 7 source compatibility, and `ndk-build` for the ARM64 library. Open the project in AIDE or run the Termux build from the repository root.

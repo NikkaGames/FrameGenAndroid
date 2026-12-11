@@ -10,6 +10,7 @@
 #include <android/native_window_jni.h>
 #include <android/surface_texture_jni.h>
 #include <dlfcn.h>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -255,7 +256,8 @@ private:
                 ++pairs;
                 field = frame;
             }
-            gpu->draw(a, b, frame.phase, w, h);
+            const float rate = Timing::limit(panel > 0.f ? std::min(mode, panel) : mode);
+            gpu->draw(a, b, frame.phase, w, h, std::lround(rate) >= 3 * game_fps);
             if (pct) {
                 if (!hud) hud.reset(new Hud(assets));
                 hud->draw(w, h, pct, out_rate.load(), detected.load(), now);

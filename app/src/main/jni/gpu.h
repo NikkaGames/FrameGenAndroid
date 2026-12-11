@@ -22,11 +22,13 @@ public:
     void motion(int older, int newer);
     void prepare(const Sample& pair, bool split);
     bool finish(const Sample& pair);
-    void draw(int older, int newer, float phase, int out_w, int out_h);
+    void draw(int older, int newer, float phase, int out_w, int out_h, bool reuse = false);
 
 private:
     struct Search;
     std::unique_ptr<Search> candidates;
+    struct Pins;
+    std::unique_ptr<Pins> pins;
     struct Query;
     std::unique_ptr<Query> query;
     void stride(int64_t frame, bool grid);
