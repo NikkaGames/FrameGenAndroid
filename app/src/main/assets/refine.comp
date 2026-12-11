@@ -1,0 +1,81 @@
+layout(local_size_x = 16, local_size_y = 4) in;
+layout(binding = 0, rgba8) writeonly uniform highp image2D picks;
+uniform highp sampler2D centers;
+shared vec2 moves[64];
+shared float scores[64], ridge[64];
+
+// Fragment and compute arithmetic may round differently near a decision boundary.
+bool close_to(float a, float b) { return abs(a - b) <= 0.00025; }
+
+void offer(int base, int i, inout int best, inout float err, inout bool unsure) {
+    vec2 move = moves[base + i];
+    if (any(lessThan(move, vec2(MIN_MOVE))) || any(greaterThan(move, vec2(MAX_MOVE))) ||
+            all(lessThan(abs(move - moves[base + best]), vec2(0.25)))) return;
+    float next = scores[base + i];
+    unsure = unsure || close_to(next + 0.0015, err);
+    if (next + 0.0015 < err) { best = i; err = next; }
+}
+
+int select_at(int base, vec2 cam, float speed) {
+    // A nearly stationary camera uses the original camera residual to trigger foreground tracking.
+    if (speed < 1.5) return 255;
+    int best = 0;
+    float err = scores[base];
+    bool unsure = close_to(err, 0.002);
+#ifdef LONG_PAIR
+    bool first = err > 0.002 || length(cam) > 2.0;
+#else
+    bool first = err > 0.002;
+#endif
+    if (first) for (int i = 1; i <= 3; ++i) offer(base, i, best, err, unsure);
+    unsure = unsure || close_to(err, 0.012);
+#ifdef LONG_PAIR
+    bool second = err > 0.012 || (length(cam) > 4.0 && err > -0.018);
+    unsure = unsure || (length(cam) > 4.0 && close_to(err, -0.018));
+#else
+    bool second = err > 0.012;
+#endif
+    if (second) for (int i = 4; i <= 6; ++i) offer(base, i, best, err, unsure);
+    if (speed > 2.0) {
+        unsure = unsure || close_to(err, 0.005);
+        if (err > 0.005) for (int i = 7; i <= 9; ++i) offer(base, i, best, err, unsure);
+    }
+    return unsure ? 255 : best;
+}
+
+void main() {
+    int lane = int(gl_LocalInvocationID.x), base = 16 * int(gl_LocalInvocationID.y);
+    ivec2 cell = ivec2(4u * gl_WorkGroupID.x + gl_LocalInvocationID.y, gl_WorkGroupID.y);
+    ivec2 size = textureSize(centers, 0);
+    uv = texelFetch(centers, min(cell, size - 1), 0).xy;
+    vec2 cam = decode(texture2D(pan, uv).rg);
+    float speed = max(abs(cam.x), abs(cam.y));
+    if (lane < 10 && speed >= 1.5) {
+        mediump vec3 color;
+        float change;
+        vec2 move = seed_at(lane, cam);
+        moves[base + lane] = move;
+        scores[base + lane] = cost(move, color, change);
+    }
+    if (lane < 13 && speed >= 1.0) {
+        float t = 2.0 * float(lane - 6);
+        vec2 at = uv + t * ((cam / speed) * pixel), d = cam * (0.5 * pixel);
+        ridge[base + lane] = dot(texture2D(older, at - d).rgb - texture2D(newer, at + d).rgb, luma)
+                * (1.0 - 0.018 * abs(t));
+    }
+    memoryBarrierShared();
+    barrier();
+    if (lane != 0 || any(greaterThanEqual(cell, size))) return;
+    int best = select_at(base, cam, speed);
+    int peak = 6, dip = 6;
+    float high = 0.0, low = 0.0;
+    if (speed >= 1.0) {
+        for (int i = 0; i < 13; ++i) {
+            float v = ridge[base + i];
+            if (v > high) { high = v; peak = i; }
+            if (v < low) { low = v; dip = i; }
+        }
+    }
+    if (min(high, -low) < 0.055 || peak == dip || abs(peak + dip - 12) > 5) peak = dip = 255;
+    imageStore(picks, cell, vec4(float(best), float(peak), float(dip), 255.0) / 255.0);
+}

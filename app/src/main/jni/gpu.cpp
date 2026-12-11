@@ -100,10 +100,11 @@ GLuint load_gl(AAssetManager* assets, const char* vertex, const char* frag) {
 }
 
 struct Gpu::Search {
+    enum Kind { regional, object, fine };
     GLuint pass = 0, picks = 0, centers = 0;
-    int width, height;
+    int width, height, groups_x;
 
-    Search(int w, int h) : width(w), height(h) {}
+    Search(int w, int h) : width(w), height(h), groups_x(w) {}
 
     ~Search() {
         if (centers) glDeleteTextures(1, &centers);
@@ -118,7 +119,7 @@ struct Gpu::Search {
         if (glGetError() != GL_NO_ERROR) throw std::runtime_error("Cannot allocate search texture");
     }
 
-    void open(AAssetManager* assets, const std::string& code, bool slow, float dx, float dy) {
+    void open(AAssetManager* assets, const std::string& code, Kind kind, float dx, float dy) {
         GLuint cs = shader(GL_COMPUTE_SHADER, "#version 310 es\n#define texture2D texture\n" + code);
         GLuint prog = glCreateProgram();
         glAttachShader(prog, cs);
@@ -127,12 +128,18 @@ struct Gpu::Search {
         glUseProgram(pass);
         glUniform1i(glGetUniformLocation(pass, "centers"), 8);
         glUniform2f(glGetUniformLocation(pass, "pixel"), dx, dy);
-        if (slow) {
+        if (kind != regional) {
             glUniform1i(glGetUniformLocation(pass, "older"), 0);
             glUniform1i(glGetUniformLocation(pass, "newer"), 1);
-            glUniform1i(glGetUniformLocation(pass, "paths"), 3);
-            glUniform1i(glGetUniformLocation(pass, "camera"), 4);
-            glUniform1i(glGetUniformLocation(pass, "pose"), 5);
+            if (kind == fine) {
+                groups_x = (width + 3) / 4;
+                glUniform1i(glGetUniformLocation(pass, "field"), 2);
+                glUniform1i(glGetUniformLocation(pass, "pan"), 5);
+            } else {
+                glUniform1i(glGetUniformLocation(pass, "paths"), 3);
+                glUniform1i(glGetUniformLocation(pass, "camera"), 4);
+                glUniform1i(glGetUniformLocation(pass, "pose"), 5);
+            }
             storage(picks, GL_RGBA8);
         } else {
             glUniform1i(glGetUniformLocation(pass, "rows"), 0);
@@ -169,7 +176,7 @@ struct Gpu::Search {
         // A preceding draw can still be reading the map that this dispatch overwrites.
         glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
         glBindImageTexture(0, dest, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
-        glDispatchCompute(width, height, 1);
+        glDispatchCompute(groups_x, height, 1);
         glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT);
     }
 };
@@ -337,7 +344,8 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
     search = program(vert, motion_src("search.frag"));
     wide = program(vert, motion_src("wide.frag"));
     flow = program(vert, motion_src("flow.frag"));
-    refine = program(vert, motion_src("refine.frag"));
+    const std::string fine_src = motion_src("refine.glsl");
+    const std::string fine_fs = fine_src + read_src(assets, "refine.frag");
     edge = program(vert, motion_src("edge.frag"));
     const bool slow = Timing::long_gap(fps);
     const bool native_map = w > 1.2f * map_w || h > 1.2f * map_h;
@@ -398,13 +406,27 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
             // Long pairs retain raster rounding for fractional vectors. Only their candidate index is stored.
             const std::string code = slow ? scorer + read_src(assets, "object.comp") :
                     "#define WIDE_GRID\n" + motion_src("wide.frag") + read_src(assets, "wide.comp");
-            candidates->open(assets, code, slow, dx, dy);
+            candidates->open(assets, code, slow ? Search::object : Search::regional, dx, dy);
             if (slow) object = program(vert, "#define GROUP_PICK\n" + obj_src);
         } catch (const std::runtime_error& e) {
             std::fprintf(stderr, "Motion compute unavailable: %s\n", e.what());
             candidates.reset();
         }
+        fine_pick.reset(new Search(fine_w, fine_h));
+        try {
+            fine_pick->open(assets, "#define FINE_GRID\n#define FINE_PICK\n" + fine_src +
+                    read_src(assets, "refine.comp"), Search::fine, dx, dy);
+            glUseProgram(fine_pick->pass);
+            glUniform2f(glGetUniformLocation(fine_pick->pass, "grid"), tiles_x, tiles_y);
+            refine = program(vert, "#define FINE_PICK\n" + fine_fs);
+            glUseProgram(refine);
+            glUniform1i(glGetUniformLocation(refine, "picks"), 3);
+        } catch (const std::runtime_error& e) {
+            std::fprintf(stderr, "Fine motion compute unavailable: %s\n", e.what());
+            fine_pick.reset();
+        }
     }
+    if (!fine_pick) refine = program(vert, fine_fs);
     if (slow) {
         if (!candidates) object = program(vert, obj_src);
         const std::string pose_src = read_src(assets, "project.frag");
@@ -1040,10 +1062,15 @@ void Gpu::vectors(int older, int newer) {
 
     glBindFramebuffer(GL_FRAMEBUFFER, fbo[dense]);
     glViewport(0, 0, fine_w, fine_h);
-    glUseProgram(refine);
     bind_pair(older, newer);
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D, tex[field]);
+    if (fine_pick) {
+        fine_pick->run(fine_pick->picks);
+        glActiveTexture(GL_TEXTURE3);
+        glBindTexture(GL_TEXTURE_2D, fine_pick->picks);
+    }
+    glUseProgram(refine);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     if (sides) {
         glBindFramebuffer(GL_FRAMEBUFFER, fbo[paths]);

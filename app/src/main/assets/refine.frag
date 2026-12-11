@@ -1,42 +1,6 @@
-varying vec2 uv;
-uniform sampler2D older;
-uniform sampler2D newer;
-uniform sampler2D field;
-uniform sampler2D pan;
-uniform vec2 pixel;
-uniform vec2 grid;
-const mediump vec3 luma = vec3(0.25, 0.5, 0.25);
-
-vec2 decode(vec2 rg) {
-    vec2 c = rg * 255.0 - 128.0;
-    return readVec(c);
-}
-
-mediump vec3 residual(vec2 at, vec2 d, out mediump vec3 newerRgb) {
-    newerRgb = texture2D(newer, at + d).rgb;
-    return texture2D(older, at - d).rgb - newerRgb;
-}
-
-float cost(vec2 shift, out mediump vec3 rgb, out float change) {
-    vec2 d = shift * pixel * 0.5;
-    vec2 dx = vec2(3.0, 1.0) * pixel, dy = vec2(-1.0, 3.0) * pixel;
-    mediump vec3 center, left, right, top, bottom;
-    mediump vec3 r = residual(uv, d, center);
-    mediump vec3 rx = residual(uv + dx, d, right), lx = residual(uv - dx, d, left);
-    mediump vec3 ty = residual(uv + dy, d, top), by = residual(uv - dy, d, bottom);
-    rgb = center + 0.5 * r;
-    change = 0.20 * dot(abs(r) + abs(rx) + abs(lx) + abs(ty) + abs(by), luma);
-    // A flat wall can match both frames even when a stroke crosses the tile.
-    // Reward contrast only to the extent that the same structure matches across frames.
-    mediump vec3 edge = abs(right - left) + abs(top - bottom) +
-            abs(center - 0.25 * (right + left + top + bottom));
-    mediump vec3 miss = abs(rx - lx) + abs(ty - by) + abs(r - 0.25 * (rx + lx + ty + by));
-#ifdef LONG_PAIR
-    return change - 0.76 * dot(max(edge - 1.4 * miss, 0.0), luma);
-#else
-    return change - 0.12 * dot(max(edge - 1.5 * miss, 0.0), luma);
+#ifdef FINE_PICK
+uniform highp sampler2D picks;
 #endif
-}
 
 void choose(vec2 candidate, inout vec2 best, inout float err, inout mediump vec3 rgb) {
     if (any(lessThan(candidate, vec2(MIN_MOVE))) || any(greaterThan(candidate, vec2(MAX_MOVE))) ||
@@ -104,17 +68,29 @@ float profile(vec2 at, vec2 d, vec2 axis, out mediump vec3 rgb) {
 
 void ridge(vec2 cam, vec2 axis, inout vec2 best, inout mediump vec3 rgb) {
     vec2 dir = axis * pixel, d = cam * (0.5 * pixel);
-    float high = 0.0, low = 0.0, peak = 0.0, dip = 0.0;
-    // After background registration, a narrow moving feature leaves opposite residuals at its two positions.
-    for (int i = -6; i <= 6; ++i) {
-        float t = 2.0 * float(i);
-        vec2 at = uv + t * dir;
-        float r = dot(texture2D(older, at - d).rgb - texture2D(newer, at + d).rgb, luma)
-                * (1.0 - 0.018 * abs(t));
-        if (r > high) { high = r; peak = t; }
-        if (r < low) { low = r; dip = t; }
+    float peak, dip;
+#ifdef FINE_PICK
+    if (max(abs(cam.x), abs(cam.y)) >= 1.0) {
+        vec2 code = floor(texture2D(picks, uv).gb * 255.0 + 0.5);
+        if (code.x > 12.0) return;
+        peak = 2.0 * (code.x - 6.0);
+        dip = 2.0 * (code.y - 6.0);
+    } else
+#endif
+    {
+        float high = 0.0, low = 0.0;
+        peak = dip = 0.0;
+        // After background registration, a narrow moving feature leaves opposite residuals at its two positions.
+        for (int i = -6; i <= 6; ++i) {
+            float t = 2.0 * float(i);
+            vec2 at = uv + t * dir;
+            float r = dot(texture2D(older, at - d).rgb - texture2D(newer, at + d).rgb, luma)
+                    * (1.0 - 0.018 * abs(t));
+            if (r > high) { high = r; peak = t; }
+            if (r < low) { low = r; dip = t; }
+        }
+        if (min(high, -low) < 0.055 || abs(peak - dip) < 1.5 || abs(peak + dip) > 10.0) return;
     }
-    if (min(high, -low) < 0.055 || abs(peak - dip) < 1.5 || abs(peak + dip) > 10.0) return;
     vec2 at = uv + 0.5 * (peak + dip) * dir, offset = (dip - peak) * axis;
     mediump vec3 color;
     float rank = profile(at, 0.5 * best * pixel, 3.0 * dir, color);
@@ -199,33 +175,43 @@ void main() {
     vec2 best = cam;
     mediump vec3 rgb;
     float camDiff;
-    float err = cost(cam, rgb, camDiff);
-#ifdef LONG_PAIR
-    // A camera warp can match a blank road perfectly while erasing the object crossing it.
-    if (err > 0.002 || length(cam) > 2.0) {
-#else
-    if (err > 0.002) {
-#endif
-        choose(decode(texture2D(field, uv).rg), best, err, rgb);
-        choose(decode(texture2D(field, (floor(uv * grid) + 0.5) / grid).rg), best, err, rgb);
-        choose(vec2(0.0), best, err, rgb);
-    }
-#ifdef LONG_PAIR
-    if (err > 0.012 || (length(cam) > 4.0 && err > -0.018)) {
-#else
-    if (err > 0.012) {
-#endif
-        vec2 cell = floor(uv * grid) + 0.5;
-        vec2 side = sign(uv * grid - cell);
-        choose(decode(texture2D(field, (cell + vec2(side.x, 0.0)) / grid).rg), best, err, rgb);
-        choose(decode(texture2D(field, (cell + vec2(0.0, side.y)) / grid).rg), best, err, rgb);
-        choose(decode(texture2D(field, (cell + side) / grid).rg), best, err, rgb);
-    }
+    float err;
     float camSpeed = max(abs(cam.x), abs(cam.y));
-    if (err > 0.005 && camSpeed > 2.0) {
-        choose(1.5 * cam, best, err, rgb);
-        choose(2.0 * cam, best, err, rgb);
-        choose(2.75 * cam, best, err, rgb);
+#ifdef FINE_PICK
+    int seed = int(floor(texture2D(picks, uv).r * 255.0 + 0.5));
+    if (seed < 10) {
+        best = seed_at(seed, cam);
+        err = cost(best, rgb, camDiff);
+    } else
+#endif
+    {
+        err = cost(cam, rgb, camDiff);
+#ifdef LONG_PAIR
+        // A camera warp can match a blank road perfectly while erasing the object crossing it.
+        if (err > 0.002 || length(cam) > 2.0) {
+#else
+        if (err > 0.002) {
+#endif
+            choose(decode(texture2D(field, uv).rg), best, err, rgb);
+            choose(decode(texture2D(field, (floor(uv * grid) + 0.5) / grid).rg), best, err, rgb);
+            choose(vec2(0.0), best, err, rgb);
+        }
+#ifdef LONG_PAIR
+        if (err > 0.012 || (length(cam) > 4.0 && err > -0.018)) {
+#else
+        if (err > 0.012) {
+#endif
+            vec2 cell = floor(uv * grid) + 0.5;
+            vec2 side = sign(uv * grid - cell);
+            choose(decode(texture2D(field, (cell + vec2(side.x, 0.0)) / grid).rg), best, err, rgb);
+            choose(decode(texture2D(field, (cell + vec2(0.0, side.y)) / grid).rg), best, err, rgb);
+            choose(decode(texture2D(field, (cell + side) / grid).rg), best, err, rgb);
+        }
+        if (err > 0.005 && camSpeed > 2.0) {
+            choose(1.5 * cam, best, err, rgb);
+            choose(2.0 * cam, best, err, rgb);
+            choose(2.75 * cam, best, err, rgb);
+        }
     }
     for (int pass = 0; pass < 2; ++pass) {
         if (err <= 0.005 || (pass == 1 && err < 0.013)) break;

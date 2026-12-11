@@ -30,7 +30,7 @@ public:
 
 private:
     struct Search;
-    std::unique_ptr<Search> candidates;
+    std::unique_ptr<Search> candidates, fine_pick;
     struct Pins;
     std::unique_ptr<Pins> pins;
     std::unique_ptr<Hints> hints;

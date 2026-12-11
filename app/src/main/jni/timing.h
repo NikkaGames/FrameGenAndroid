@@ -26,6 +26,21 @@ public:
     static float limit(float hz) { return std::min(hz, 185.f); }
     bool can_mix() const { return output < input - input / 200; }
 
+    bool retune(const Timing& next) {
+        if (!use_pts || !next.use_pts || low_fps != next.low_fps || !stamp_at ||
+                output != next.output || mode_ns != next.mode_ns) return false;
+        // Both rates use the same producer clock and motion pipeline. Captures
+        // already queued for presentation keep their timestamps and slot IDs.
+        input = next.input;
+        next_src = stamp_at + input;
+        period = input;
+        hint = unit = next.hint;
+        aligned = false;
+        look_lag = 0;
+        reset_stride();
+        return true;
+    }
+
     void set_rate(float hz, float panel = 0.f) {
         const float target = limit(hz);
         const int64_t step = std::llround(1e9 / target);
@@ -131,7 +146,9 @@ public:
         return true;
     }
 
-    int push(int64_t now) {
+    int push(int64_t now) { return push(now, now); }
+
+    int push(int64_t now, int64_t arrival) {
         const int64_t gap = seen - stamp_at;
         const bool cut = !stamp_at || now - latched > pause_ns || gap > pause_ns;
         if (cut) {
@@ -148,7 +165,7 @@ public:
             aligned = false;
             unit = hint;
         }
-        const int64_t time = map_pts(now, gap, cut);
+        const int64_t time = map_pts(use_pts ? arrival : now, gap, cut);
         stamp_at = seen;
         latched = now;
         if (last >= 0) {
@@ -504,7 +521,7 @@ private:
     }
 
     static constexpr int64_t pause_ns = 100000000;
-    const int64_t input;
+    int64_t input;
     const bool low_fps;
     int64_t output = 0;
     bool use_pts = false, follow, prime, steady = true;
@@ -533,8 +550,8 @@ private:
             media = now;
             return now;
         }
-        // A late first latch can leave playback behind the oldest retained pose.
-        // Allow one frame of delivery jitter while the source clock settles.
+        // Anchor producer time to acquisition. A delayed vsync callback can be
+        // older than the buffer it just latched, especially after a rate change.
         media = std::min(media + gap, now + input);
         const int64_t prev = pts[last % slots];
         const int64_t skew = media - (prev + input);

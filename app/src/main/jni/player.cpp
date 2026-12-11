@@ -19,6 +19,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <time.h>
 
 namespace {
 class Egl {
@@ -176,18 +177,23 @@ private:
         }
     }
 
-    void set_input(int fps, float mode, float panel) {
-        if (Timing::long_gap(fps) != Timing::long_gap(game_fps)) {
-            // Detach the external texture before attaching the other shader pipeline.
-            gpu.reset();
-            gpu.reset(new Gpu(assets, source, width, height, fps, use_npu.load()));
-        } else gpu->reset();
-        game_fps = fps;
+    bool set_input(int fps, float mode, float panel) {
         const float target = mode > 0.f ? mode : fps;
-        timing.reset(new Timing(fps, target));
-        timing->set_rate(target, panel);
-        shown = field = {-1, -1, 0.f};
+        Timing next(fps, target);
+        next.set_rate(target, panel);
+        const bool resume = field.newer >= 0 && timing->retune(next);
+        if (!resume) {
+            if (Timing::long_gap(fps) != Timing::long_gap(game_fps)) {
+                // Detach the external texture before attaching the other shader pipeline.
+                gpu.reset();
+                gpu.reset(new Gpu(assets, source, width, height, fps, use_npu.load()));
+            } else gpu->reset();
+            timing.reset(new Timing(next));
+            shown = field = {-1, -1, 0.f};
+        }
+        game_fps = fps;
         __android_log_print(ANDROID_LOG_INFO, "InterpPace", "Detected %d FPS input", fps);
+        return !resume;
     }
 
     int64_t latch() {
@@ -220,8 +226,7 @@ private:
         if (automatic) {
             const int fps = observed;
             detected.store(fps, std::memory_order_relaxed);
-            if (fps && fps != game_fps) {
-                set_input(fps, mode, panel);
+            if (fps && fps != game_fps && set_input(fps, mode, panel)) {
                 stamp = gpu->latch();
                 due = timing->due(now);
             }
@@ -234,7 +239,9 @@ private:
         // A fresh automatic session has no measured input interval yet.
         const bool blend = (!automatic || observed > 0) && timing->can_mix();
         if ((blend || due) && timing->accept(stamp)) {
-            gpu->copy_to(timing->push(now), blend);
+            timespec arrival;
+            clock_gettime(CLOCK_MONOTONIC, &arrival);
+            gpu->copy_to(timing->push(now, arrival.tv_sec * 1000000000LL + arrival.tv_nsec), blend);
             if (blend) {
                 const int64_t id = timing->probe_id();
                 gpu->probe(id, timing->near_hold(id), timing->on_grid(), timing->wide_probe(), timing->stride_on());
