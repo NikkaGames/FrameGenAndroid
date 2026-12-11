@@ -8,16 +8,14 @@ float diff(vec4 a, vec4 b) {
     return dot(abs(a - b), vec4(0.25));
 }
 
-float cost(sampler2D dst, Patch src, vec2 at, vec2 x, vec2 y, float limit) {
+float cost(sampler2D dst, Patch src, vec2 at, vec2 x, vec2 y) {
     float err = 0.36 * diff(src.mid, texture2D(dst, at));
-    if (err >= limit) return err;
     err += 0.16 * (diff(src.right, texture2D(dst, at + x)) + diff(src.top, texture2D(dst, at + y)));
-    if (err >= limit) return err;
     return err + 0.16 * (diff(src.left, texture2D(dst, at - x)) + diff(src.bottom, texture2D(dst, at - y)));
 }
 
 void check(sampler2D dst, Patch src, vec2 v, vec2 x, vec2 y, inout vec2 best, inout float err) {
-    float rank = cost(dst, src, uv + v * pixel, x, y, err) + 0.00009 * length(v);
+    float rank = cost(dst, src, uv + v * pixel, x, y) + 0.00009 * length(v);
     if (rank + 0.00035 < err) { best = v; err = rank; }
 }
 
@@ -29,7 +27,7 @@ vec2 track(sampler2D src, sampler2D dst, vec2 pan, vec2 region) {
     Patch p = Patch(texture2D(src, uv), texture2D(src, uv + x), texture2D(src, uv + y),
                     texture2D(src, uv - x), texture2D(src, uv - y));
     vec2 best = pan;
-    float err = cost(dst, p, uv + pan * pixel, x, y, 1.0) + 0.00009 * length(pan);
+    float err = cost(dst, p, uv + pan * pixel, x, y) + 0.00009 * length(pan);
     if (err < 0.004) return best;
     check(dst, p, vec2(0.0), x, y, best, err);
     check(dst, p, region, x, y, best, err);
@@ -43,8 +41,7 @@ vec2 track(sampler2D src, sampler2D dst, vec2 pan, vec2 region) {
                 if (col > 5.0) continue;
                 vec2 v = 10.0 * vec2(col, float(j)), at = uv + v * pixel;
                 float rank = 0.50 * diff(p.mid, texture2D(dst, at));
-                if (rank < score)
-                    rank += 0.25 * (diff(p.right, texture2D(dst, at + x)) + diff(p.top, texture2D(dst, at + y)));
+                rank += 0.25 * (diff(p.right, texture2D(dst, at + x)) + diff(p.top, texture2D(dst, at + y)));
                 rank += 0.00013 * length(v);
                 if (rank < score) { broad = v; score = rank; }
             }

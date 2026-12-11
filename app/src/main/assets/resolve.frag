@@ -28,6 +28,12 @@ vec2 move_uv(vec4 cell) {
 }
 
 void main() {
+#ifdef EDGE_MASK
+    float tag = edge_tag();
+#endif
+    vec2 at = vec2(0.5 * clamp(uv.x, 0.5 / 48.0, 1.0 - 0.5 / 48.0), uv.y);
+    vec2 cam = pose_uv(pose, at), bend = pose_uv(pose, at + vec2(0.5, 0.0));
+    vec2 cp = uv + bend - phase * cam, cq = cp + cam;
     vec2 mid = uv;
     vec4 cell = texture2D(guide, uv);
     if (phase != 0.5) {
@@ -35,9 +41,6 @@ void main() {
         cell = texture2D(guide, mid);
     }
     vec2 v = move_uv(cell), p = uv - phase * v, q = p + v;
-    vec2 at = vec2(0.5 * clamp(uv.x, 0.5 / 48.0, 1.0 - 0.5 / 48.0), uv.y);
-    vec2 cam = pose_uv(pose, at), bend = pose_uv(pose, at + vec2(0.5, 0.0));
-    vec2 cp = uv + bend - phase * cam, cq = cp + cam;
     bool curved = cell.b > 0.5;
     if (curved) { p = cp; q = cq; }
     mediump vec3 a = texture2D(older, p).rgb, b = texture2D(newer, q).rgb;
@@ -58,7 +61,6 @@ void main() {
     bool right = all(greaterThanEqual(q, margin)) && all(lessThanEqual(q, 1.0 - margin));
     if (left != right) w = right ? 1.0 : 0.0;
 #ifdef EDGE_MASK
-    float tag = edge_tag();
     if (tag != 3.0) {
         bool pin = (!left && !right) || tag != 0.0;
         gl_FragColor = vec4(pin ? fixed_at() : mix(a, b, w), 1.0);
@@ -80,6 +82,9 @@ void main() {
 }
 #else
 void main() {
+#ifdef EDGE_MASK
+    float tag = edge_tag();
+#endif
     vec2 cell = uv / guide_px - 0.5;
     vec2 at = (floor(cell) + 0.5) * guide_px, f = fract(cell);
     vec4 a0 = texture2D(guide, at), a1 = texture2D(guide, at + vec2(guide_px.x, 0.0));
@@ -101,7 +106,6 @@ void main() {
         rgb = mix(a, b, w) + (255.0 * field - 128.0) / 127.0;
     }
 #ifdef EDGE_MASK
-    float tag = edge_tag();
     if (tag != 3.0) {
         bool pin = tag == 2.0 || (tag == 1.0 && model != front_id);
         gl_FragColor = vec4(pin ? fixed_at() : clamp(rgb, 0.0, 1.0), 1.0);

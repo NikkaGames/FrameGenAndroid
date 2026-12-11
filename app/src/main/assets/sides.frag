@@ -8,19 +8,17 @@ struct Patch { vec3 mid, right, top, left, bottom; vec4 weight; };
 vec2 decode(vec2 rg) { return readVec(rg * 255.0 - 128.0); }
 float diff(vec3 a, vec3 b) { return dot(abs(a - b), luma); }
 
-float cost(sampler2D dst, Patch p, vec2 at, vec2 x, vec2 y, float limit) {
+float cost(sampler2D dst, Patch p, vec2 at, vec2 x, vec2 y) {
     float err = 0.36 * diff(p.mid, texture2D(dst, at).rgb);
-    if (err >= limit) return err;
     err += p.weight.x * diff(p.right, texture2D(dst, at + x).rgb)
          + p.weight.y * diff(p.top, texture2D(dst, at + y).rgb);
-    if (err >= limit) return err;
     return err + p.weight.z * diff(p.left, texture2D(dst, at - x).rgb)
                + p.weight.w * diff(p.bottom, texture2D(dst, at - y).rgb);
 }
 
 void check(sampler2D dst, Patch p, vec2 v, float dir, vec2 x, vec2 y, inout vec2 best, inout float err) {
     if (all(lessThan(abs(v - best), vec2(0.55)))) return;
-    float rank = cost(dst, p, uv + dir * v * pixel, x, y, err) + 0.00006 * length(v);
+    float rank = cost(dst, p, uv + dir * v * pixel, x, y) + 0.00006 * length(v);
     if (rank + 0.0008 < err) { best = v; err = rank; }
 }
 
@@ -39,7 +37,7 @@ vec2 fit(sampler2D src, sampler2D dst, float dir, vec2 pan, vec2 mid, vec4 tl, v
                                          diff(p.mid, p.left), diff(p.mid, p.bottom)));
     p.weight *= 0.64 / dot(p.weight, vec4(1.0));
     vec2 best = pan;
-    float err = cost(dst, p, uv + dir * pan * pixel, x, y, 1.0) + 0.00006 * length(pan);
+    float err = cost(dst, p, uv + dir * pan * pixel, x, y) + 0.00006 * length(pan);
     if (err <= 0.0035) return best;
     check(dst, p, mid, dir, x, y, best, err);
     check(dst, p, decode(texture2D(field, uv + 0.5 * dir * mid * pixel).rg), dir, x, y, best, err);

@@ -73,7 +73,6 @@ void main() {
     vec2 a = decode(pair.rg), b = decode(pair.ba);
     vec2 start = decode(texture2D(pan, uv + 0.5 * cam * pixel).rg);
     vec2 end = decode(texture2D(pan, uv - 0.5 * cam * pixel).rg);
-    vec2 mask = vec2(hidden(older, newer, a, start, 1.0), hidden(newer, older, b, end, -1.0));
 
     vec2 p = uv + a * pixel, q = uv - b * pixel;
     vec2 da = a - decode(texture2D(paths, p).ba), db = b - decode(texture2D(paths, q).rg);
@@ -82,5 +81,6 @@ void main() {
     vec2 weight = smoothstep(vec2(4.0), vec2(23.0), vec2(length(a - start), length(b - end)));
     weight /= (1.0 + 0.0009 * vec2(dot(a, a), dot(b, b)))
             * (1.0 + 0.014 * vec2(dot(da, da), dot(db, db))) * (1.0 + 20.0 * error);
+    vec2 mask = vec2(hidden(older, newer, a, start, 1.0), hidden(newer, older, b, end, -1.0));
     gl_FragColor = vec4(weight, mask);
 }
