@@ -455,13 +455,31 @@ void main() {
     vec4 base = shade(raw_a, raw_b, swept);
 #ifdef LONG_PAIR
     vec4 mass = has_mask && !swept ? texture2D(mixture, uv) : vec4(0.0);
+    float fixed_w = floor(31.0 * phase + 0.5);
+    if (guide_out && mass.a < 0.012 && base.a == fixed_w / 255.0) {
+        float w = fixed_w / 31.0;
+        vec3 center = mix(texture2D(older, uv).rgb, texture2D(newer, uv).rgb, w);
+        vec3 held = mix(raw_a, raw_b, phase);
+        // Either stroke decision fits the fixed model and rounds to the same RGBA8 residual.
+        vec3 gap = max(abs(base.rgb - center), abs(held - center));
+        if (all(lessThan(gap, vec3(0.0015))) && diff(raw_a, raw_b) < 0.060) {
+#ifdef PAIR_VIEW
+            if (pan_view > 0.5) {
+                gl_FragColor = vec4(128.0, 128.0, floor(127.0 * w + 0.5), 0.0) / 255.0;
+                return;
+            }
+#endif
+            gl_FragColor = vec4(vec3(128.0), fixed_w) / 255.0;
+            return;
+        }
+    }
     bool covered = mass.b > max(0.28, 0.78 * mass.a) && length(motion(texture2D(camera, uv).rg)) <= 14.0;
     if (fixed_rgb(older, newer, uv, texel, raw_a, raw_b, swept || covered)) {
-        base = vec4(mix(raw_a, raw_b, phase), guide_out ? floor(31.0 * phase + 0.5) / 255.0 : 1.0);
+        base = vec4(mix(raw_a, raw_b, phase), guide_out ? fixed_w / 255.0 : 1.0);
     } else if (mass.a >= 0.012) {
         vec4 layer = recover(base.rgb, raw_a, raw_b, mass, covered);
         base.rgb = mix(base.rgb, layer.rgb, layer.a);
-        if (guide_out && layer.a > 0.12) base.a = (128.0 + floor(31.0 * phase + 0.5)) / 255.0;
+        if (guide_out && layer.a > 0.12) base.a = (128.0 + fixed_w) / 255.0;
     }
     if (guide_out) base = encode_rgb(base, raw_a, raw_b);
 #endif
