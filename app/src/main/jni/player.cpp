@@ -20,6 +20,8 @@
 #include <string>
 #include <thread>
 #include <time.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 namespace {
 class Egl {
@@ -88,11 +90,19 @@ public:
             if (loop) ALooper_wake(loop);
         }
         if (worker.joinable()) worker.join();
+        if (meter_fd >= 0) close(meter_fd);
         ASurfaceTexture_release(source);
         ANativeWindow_release(window);
     }
 
     void start() { worker = std::thread(&Player::run, this); }
+
+    int meter_peer() {
+        int pair[2];
+        if (meter_fd >= 0 || socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) != 0) return -1;
+        meter_fd = pair[0];
+        return pair[1];
+    }
 
     void set_rate(float value) { mode_hz.store(value, std::memory_order_relaxed); }
     void set_panel(float value) { panel_hz.store(value, std::memory_order_relaxed); }
@@ -140,6 +150,7 @@ private:
     std::atomic<bool> use_npu;
     std::atomic<float> mode_hz, panel_hz{0.f};
     std::atomic<int> scale{0};
+    std::atomic<int> meter_fd{-1};
     std::unique_ptr<Hud> hud;
     float applied = 0.f, physical = 0.f;
     std::unique_ptr<Timing> timing;
@@ -269,7 +280,7 @@ private:
             const float rate = Timing::limit(panel > 0.f ? std::min(mode, panel) : mode);
             gpu->draw(a, b, frame.phase, w, h, std::lround(rate) >= 3 * game_fps);
             if (pct) {
-                if (!hud) hud.reset(new Hud(assets));
+                if (!hud) hud.reset(new Hud(assets, meter_fd.load()));
                 hud->draw(w, h, pct, out_rate.load(), detected.load(), gpu->npu_use(), now);
             } else if (hud) hud.reset();
             if (!eglSwapBuffers(egl->display, egl->surface))
@@ -371,6 +382,16 @@ Java_ge_nikka_interp_Player_start(JNIEnv* env, jclass, jobject res, jobject inpu
         env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), e.what());
         return 0;
     }
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_ge_nikka_interp_Player_meterPeer(JNIEnv*, jclass, jlong handle) {
+    return reinterpret_cast<Player*>(handle)->meter_peer();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_ge_nikka_interp_Player_serveHud(JNIEnv*, jclass, jint fd) {
+    Meter::serve(fd);
 }
 
 extern "C" JNIEXPORT jobject JNICALL

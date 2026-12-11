@@ -26,6 +26,8 @@ FrameGenAndroid adds GPU frame interpolation to games on rooted Android phones. 
 
 The scalable HUD shows output FPS, detected input FPS (`IN`), frame time and available hardware sensors. The NPU row shows how many frame pairs per second used accelerator results. On Qualcomm devices with accessible sysmon counters, `HMX` and `HVX` show device-wide matrix and vector engine utilization. `BATT` reports power at the battery with its charging or discharging state. It uses reported pack power or calculates watts from gauge voltage and current. Memory and regulator temperatures have separate rows.
 
+On MediaTek devices such as the Xiaomi 13T, the HUD reads GPU load and frequency from GED or the Mali driver, and shared GPU memory from Mali's allocated page count. Temperatures come from the hottest sensor in each reported CPU, GPU, DRAM-channel or regulator group. The RAM row uses MT/s when the memory controller reports a DDR transfer rate and MHz when a clock is available.
+
 ## Renderer
 
 A C++ render thread acquires frames from an Android `SurfaceTexture`. During automatic detection the renderer displays real frames. Once the capture cadence settles, it selects the timing and motion search for the measured input rate. At or above the selected output rate, the renderer presents real captures directly. For interpolation, OpenGL ES shaders estimate camera and object motion once per pair and use luminance and chroma to select between the real captures at moving edges. At input rates above 36 FPS, motion analysis runs at up to 960 px on the long edge. Large captures reuse the pair’s midpoint motion field and sample the original captures at each display timestamp.

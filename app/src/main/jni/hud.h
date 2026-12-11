@@ -11,7 +11,7 @@ class Hud {
 public:
     static constexpr int atlas_w = 384, atlas_h = 192, glyphs = 96;
     static constexpr int bytes = atlas_w * atlas_h + glyphs;
-    explicit Hud(AAssetManager* assets);
+    explicit Hud(AAssetManager* assets, int meter_fd = -1);
     ~Hud();
     void stamp(int64_t now);
     void draw(int w, int h, int pct, int fps, int input, NpuUse npu, int64_t now);

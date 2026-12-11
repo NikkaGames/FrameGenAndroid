@@ -6,6 +6,7 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
 import android.view.Surface;
 import java.util.UUID;
 
@@ -14,10 +15,11 @@ public class FrameFeed extends ContentProvider {
     private static String ticket;
     private static Bundle feed;
 
-    static synchronized String offer(Surface surface, int w, int h, int dpi, int fps, String app) {
+    static synchronized String offer(Surface surface, int w, int h, int dpi, int fps, String app, ParcelFileDescriptor meter) {
         ticket = UUID.randomUUID().toString();
         feed = new Bundle();
         feed.putParcelable("surface", surface);
+        feed.putParcelable("meter", meter);
         feed.putInt("width", w);
         feed.putInt("height", h);
         feed.putInt("dpi", dpi);

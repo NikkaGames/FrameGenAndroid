@@ -33,10 +33,11 @@ final class RootLink {
     private int scale;
     private boolean npu;
 
-    RootLink(String apk, String ticket, int user, Client client) {
+    RootLink(ApplicationInfo app, String ticket, int user, Client client) {
         this.client = client;
-        command = "export CLASSPATH='" + apk.replace("'", "'\\''") +
-                "'; exec /system/bin/app_process /system/bin " + RootSide.class.getName() +
+        command = "export CLASSPATH='" + app.sourceDir.replace("'", "'\\''") +
+                "'; exec /system/bin/app_process '-Djava.library.path=" +
+                app.nativeLibraryDir.replace("'", "'\\''") + "' /system/bin " + RootSide.class.getName() +
                 " " + ticket + " " + user;
     }
 

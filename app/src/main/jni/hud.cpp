@@ -7,8 +7,8 @@
 #include <memory>
 #include <stdexcept>
 
-Hud::Hud(AAssetManager* assets)
-        : prog(load_gl(assets, "hud.vert", "hud.frag")) {
+Hud::Hud(AAssetManager* assets, int meter_fd)
+        : meter(meter_fd), prog(load_gl(assets, "hud.vert", "hud.frag")) {
     // 16 columns of 24 x 32 coverage masks, then advances for ASCII 32..126 and the degree sign.
     std::unique_ptr<AAsset, decltype(&AAsset_close)> file(
             AAssetManager_open(assets, "hud.font", AASSET_MODE_BUFFER), AAsset_close);
@@ -113,7 +113,9 @@ void Hud::build(int fps, int input, NpuUse npu, int64_t now) {
     label(2,"CPU",blue); value(101,2,r.cpu_c,"\177C",amber); value(172,2,r.cpu_load,"%",amber);
     if (std::isfinite(r.cpu_w)) value(244,2,r.cpu_w,"W",amber,1);
     label(3,"RAM",blue); value(109,3,r.ram_mb,"MiB",amber);
-    value(192,3,r.ddr_c,"\177C",amber); value(283,3,r.ddr_mhz,"MHz",amber);
+    value(192,3,r.ddr_c,"\177C",amber);
+    if (std::isfinite(r.ddr_mts)) value(283,3,r.ddr_mts,"MT/s",amber);
+    else value(283,3,r.ddr_mhz,"MHz",amber);
     if (std::isfinite(r.reg_c)) {
         label(4,r.pmic ? "PMIC" : "VRM",green);
         value(101,4,r.reg_c,"\177C",amber);

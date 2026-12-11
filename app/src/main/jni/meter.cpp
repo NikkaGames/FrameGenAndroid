@@ -5,20 +5,27 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cerrno>
 #include <dirent.h>
 #include <fcntl.h>
+#include <memory>
+#include <poll.h>
+#include <sys/socket.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 #include <string>
 #include <vector>
 
 namespace {
+// The socket carries one complete native snapshot between processes from the same APK.
+static_assert(sizeof(Reading) == 16 * sizeof(double) + 2 * sizeof(uint32_t), "Meter packet has padding");
+
 double dsp_load(int fd, unsigned long query) {
     uint32_t percent = 0;
     return fd >= 0 && ioctl(fd, query, &percent) == 0 && percent <= 100 ? double(percent) : NAN;
 }
 
-std::string line(const std::string& path) {
+std::string line(const std::string& path, const char* prefix = "") {
     FILE* f = path.empty() ? nullptr : std::fopen(path.c_str(), "r");
     if (!f) return {};
     char buf[256];
@@ -26,10 +33,12 @@ std::string line(const std::string& path) {
     while (std::fgets(buf, sizeof(buf), f)) {
         size_t count = std::strcspn(buf, "\r\n");
         result.append(buf, count);
-        if (buf[count]) break;
+        if (!buf[count] && !std::feof(f)) continue;
+        if (result.compare(0, std::strlen(prefix), prefix) == 0) break;
+        result.clear();
     }
     std::fclose(f);
-    return result;
+    return result.compare(0, std::strlen(prefix), prefix) == 0 ? result : "";
 }
 
 double number(const std::string& path) {
@@ -51,17 +60,25 @@ std::vector<std::string> entries(const std::string& dir, const char* prefix) {
     return paths;
 }
 
+double temp_c(double milli) {
+    const double c = milli / 1000.;
+    return c >= -40 && c <= 150 ? c : NAN;
+}
+
 double hottest(const std::vector<std::string>& zones) {
     double peak = NAN;
-    for (const auto& p : zones) {
-        double c = number(p) / 1000.;
-        if (c >= -40 && c <= 150) peak = std::fmax(peak, c);
-    }
+    for (const auto& p : zones) peak = std::fmax(peak, temp_c(number(p)));
     return peak;
 }
 
+bool numbered(const std::string& name, const char* stem) {
+    const size_t n = std::strlen(stem);
+    return name.compare(0, n, stem) == 0 && name.size() > n &&
+            name.find_first_not_of("0123456789", n) == std::string::npos;
+}
+
 struct Sources {
-    std::vector<std::string> cpu, reg, ddr;
+    std::vector<std::string> cpu, gpu, reg, ddr;
     std::string cpu_w, gpu_w;
     bool pmic = false;
     Sources() {
@@ -69,10 +86,14 @@ struct Sources {
         for (const auto& p : entries("/sys/class/thermal", "thermal_zone")) {
             std::string n = line(p + "/type");
             if (n.compare(0, 4, "cpu-") == 0 && n.size() > 4 && std::isdigit(n[4])) cpu.push_back(p + "/temp");
-            else if (n == "cpu-thermal" || n == "cpu_thermal") cpu.push_back(p + "/temp");
-            if (n == "ddr" || n == "ddr-thermal" || n == "ddr_thermal") ddr.push_back(p + "/temp");
+            else if (n == "cpu-thermal" || n == "cpu_thermal" || numbered(n, "cpu_little") ||
+                    numbered(n, "cpu_big") || numbered(n, "cpu_bigbig")) cpu.push_back(p + "/temp");
+            if (numbered(n, "gpu") || n == "gpu-thermal" || n == "gpu_thermal") gpu.push_back(p + "/temp");
+            if (n == "ddr" || n == "ddr-thermal" || n == "ddr_thermal" || numbered(n, "dram_ch"))
+                ddr.push_back(p + "/temp");
             if (n.find("vrm") != std::string::npos) reg.push_back(p + "/temp");
-            else if (n.compare(0, 8, "pm8550ve") == 0) chips.push_back(p + "/temp");
+            else if (n.compare(0, 8, "pm8550ve") == 0 || numbered(n.substr(0, n.find('_')), "pmic"))
+                chips.push_back(p + "/temp");
         }
         if (reg.empty() && !chips.empty()) {
             reg.swap(chips);
@@ -87,6 +108,112 @@ struct Sources {
                 if (n == "gpu" || n == "vdd_gpu") gpu_w = p.substr(0, p.size() - 6) + "_input";
             }
         }
+    }
+};
+
+struct Mtk {
+    std::string mali_clk;
+    const long page = sysconf(_SC_PAGESIZE);
+    const bool ged = access("/sys/kernel/ged/hal", F_OK) == 0;
+    const bool proc = access("/proc/mtk_mali", F_OK) == 0;
+    const bool opp = access("/proc/gpufreqv2/gpufreq_status", R_OK) == 0;
+    const bool therm = access("/sys/kernel/thermal/cpu_temp", R_OK) == 0;
+    const bool gpu_info = access("/sys/kernel/thermal/gpu_info", R_OK) == 0;
+    const bool dram = access("/sys/bus/platform/drivers/dramc_drv/dram_data_rate", R_OK) == 0;
+    const bool dvfsrc = access("/sys/kernel/helio-dvfsrc/dvfsrc_dump", R_OK) == 0;
+    std::vector<std::string> gpu_mem;
+
+    Mtk() {
+        for (const auto& p : entries("/sys/class/devfreq", "")) {
+            auto pos = p.find_last_of("/.");
+            if (p.substr(pos + 1) == "mali" && access((p + "/cur_freq").c_str(), R_OK) == 0) {
+                mali_clk = p + "/cur_freq";
+                break;
+            }
+        }
+        for (const auto* p : {"/proc/mtk_mali/gpu_memory", "/sys/kernel/debug/mali0/gpu_memory",
+                              "/d/mali0/gpu_memory"})
+            if (access(p, R_OK) == 0) gpu_mem.emplace_back(p);
+    }
+
+    double clock() const {
+        double freq;
+        int idx;
+        char tail;
+        // GED writes the OPP index before the frequency in kHz.
+        if (ged && std::sscanf(line("/sys/kernel/ged/hal/current_freqency").c_str(),
+                "%d %lf %c", &idx, &freq, &tail) == 2 && idx >= 0 && freq > 0 && std::isfinite(freq))
+            return freq / 1000.;
+        freq = number(mali_clk);
+        if (freq > 0) return freq / 1e6;
+        if (opp && std::sscanf(line("/proc/gpufreqv2/gpufreq_status", "[GPU-OPP]").c_str(),
+                "[GPU-OPP] Index: %d, Freq: %lf", &idx, &freq) == 2 && idx >= 0 && freq > 0 && std::isfinite(freq))
+            return freq / 1000.;
+        return NAN;
+    }
+
+    double load() const {
+        int active, block, idle;
+        char tail;
+        if (ged && std::sscanf(line("/sys/kernel/ged/hal/gpu_utilization").c_str(), "%d %d %d %c",
+                &active, &block, &idle, &tail) == 3 && active >= 0 && active <= 100)
+            return active;
+        if (proc && std::sscanf(line("/proc/mtk_mali/utilization").c_str(), "ACTIVE=%d", &active) == 1 &&
+                active >= 0 && active <= 100) return active;
+        return NAN;
+    }
+
+    double used_mib() const {
+        if (page <= 0) return NAN;
+        for (const auto& path : gpu_mem) {
+            char name[32], tail;
+            long long pages;
+            // The device total includes the per-context rows that follow it.
+            if (std::sscanf(line(path, "mali").c_str(), "%31s %lld %c", name, &pages, &tail) == 2 &&
+                    numbered(name, "mali") && pages >= 0) return double(pages) * page / 1048576.;
+        }
+        return NAN;
+    }
+
+    double cpu_temp() const {
+        std::string row = line("/sys/kernel/thermal/cpu_temp");
+        double peak = NAN;
+        const char* p = row.c_str();
+        for (;;) {
+            char* end;
+            double milli = std::strtod(p, &end);
+            if (end == p || (*end && *end != ',')) return NAN;
+            peak = std::fmax(peak, temp_c(milli));
+            if (!*end) return peak;
+            p = end + 1;
+        }
+    }
+
+    double ram_rate() const {
+        double rate;
+        char tail;
+        if (dram && std::sscanf(line("/sys/bus/platform/drivers/dramc_drv/dram_data_rate").c_str(),
+                "DRAM data rate = %lf %c", &rate, &tail) == 1 && rate > 0 && std::isfinite(rate)) return rate;
+        if (dvfsrc) {
+            std::string row = line("/sys/kernel/helio-dvfsrc/dvfsrc_dump", "DDR");
+            int end = 0;
+            if (std::sscanf(row.c_str(), "DDR : %lf khz %n", &rate, &end) == 1 && end &&
+                    !row[end] && rate > 0 && std::isfinite(rate)) return rate / 1000.;
+        }
+        return NAN;
+    }
+
+    void read(Reading& v) const {
+        if (!std::isfinite(v.gpu_mhz)) v.gpu_mhz = clock();
+        if (!std::isfinite(v.gpu_load)) v.gpu_load = load();
+        if (!std::isfinite(v.gpu_mb)) v.gpu_mb = used_mib();
+        if (!std::isfinite(v.cpu_c) && therm) v.cpu_c = cpu_temp();
+        if (!std::isfinite(v.gpu_c) && gpu_info) {
+            int milli, limit, freq;
+            if (std::sscanf(line("/sys/kernel/thermal/gpu_info").c_str(), "%d,%d,%d",
+                    &milli, &limit, &freq) == 3) v.gpu_c = temp_c(milli);
+        }
+        if (!std::isfinite(v.ddr_mhz)) v.ddr_mts = ram_rate();
     }
 };
 
@@ -217,9 +344,54 @@ struct CpuLoad {
         return pct;
     }
 };
+
+struct Sampler {
+    Sources src;
+    Mtk mtk;
+    Battery battery;
+    CpuLoad cpu;
+    const std::string gpu = "/sys/class/kgsl/kgsl-3d0/";
+    int dsp = open("/dev/sysmon_subsystem_stats", O_RDONLY | O_CLOEXEC);
+    ~Sampler() { if (dsp >= 0) close(dsp); }
+
+    Reading sample() {
+        Reading v;
+        v.gpu_c = temp_c(number(gpu + "temp"));
+        v.gpu_load = number(gpu + "gpu_busy_percentage");
+        v.gpu_mhz = number(gpu + "gpuclk") / 1e6;
+        // Qualcomm sysmon reports separate, device-wide matrix and vector engine loads.
+        v.hmx = dsp_load(dsp, _IOR('q', 2, uint32_t));
+        v.hvx = dsp_load(dsp, _IOR('q', 1, uint32_t));
+        if (!std::isfinite(v.gpu_c)) v.gpu_c = temp_c(number("/sys/kernel/gpu/gpu_tmu"));
+        if (!std::isfinite(v.gpu_c)) v.gpu_c = hottest(src.gpu);
+        if (!std::isfinite(v.gpu_load)) v.gpu_load = number("/sys/kernel/gpu/gpu_busy");
+        if (!std::isfinite(v.gpu_mhz)) v.gpu_mhz = number("/sys/kernel/gpu/gpu_clock");
+        v.ddr_mhz = number("/sys/devices/system/cpu/bus_dcvs/DDR/cur_freq") / 1000.;
+        v.cpu_c = hottest(src.cpu);
+        v.reg_c = hottest(src.reg);
+        v.pmic = src.pmic;
+        v.ddr_c = hottest(src.ddr);
+        v.cpu_w = number(src.cpu_w) / 1e6;
+        v.gpu_w = number(src.gpu_w) / 1e6;
+        v.cpu_load = cpu.next();
+        memory(v);
+        mtk.read(v);
+        battery.read(v);
+        return v;
+    }
+};
+
+bool request(int fd, bool& pending, Reading& v) {
+    if (!pending) pending = send(fd, "?", 1, MSG_DONTWAIT | MSG_NOSIGNAL) == 1;
+    if (!pending) return false;
+    pollfd item{fd, POLLIN, 0};
+    if (::poll(&item, 1, 100) <= 0) return false;
+    pending = false;
+    return recv(fd, &v, sizeof(v), MSG_DONTWAIT | MSG_TRUNC) == sizeof(v);
+}
 }
 
-Meter::Meter() : worker(&Meter::poll, this) {}
+Meter::Meter(int fd) : peer(fd), worker(&Meter::poll, this) {}
 Meter::~Meter() {
     {
         std::lock_guard<std::mutex> guard(lock);
@@ -235,35 +407,26 @@ Reading Meter::read() {
 }
 
 void Meter::poll() {
-    Sources src;
-    Battery battery;
-    CpuLoad cpu;
-    const std::string gpu = "/sys/class/kgsl/kgsl-3d0/";
-    int dsp = open("/dev/sysmon_subsystem_stats", O_RDONLY | O_CLOEXEC);
+    std::unique_ptr<Sampler> local;
+    bool pending = false;
     for (;;) {
         Reading v;
-        v.gpu_c = number(gpu + "temp") / 1000.;
-        v.gpu_load = number(gpu + "gpu_busy_percentage");
-        v.gpu_mhz = number(gpu + "gpuclk") / 1e6;
-        // Qualcomm sysmon reports separate, device-wide matrix and vector engine loads.
-        v.hmx = dsp_load(dsp, _IOR('q', 2, uint32_t));
-        v.hvx = dsp_load(dsp, _IOR('q', 1, uint32_t));
-        if (!std::isfinite(v.gpu_c)) v.gpu_c = number("/sys/kernel/gpu/gpu_tmu") / 1000.;
-        if (!std::isfinite(v.gpu_load)) v.gpu_load = number("/sys/kernel/gpu/gpu_busy");
-        if (!std::isfinite(v.gpu_mhz)) v.gpu_mhz = number("/sys/kernel/gpu/gpu_clock");
-        v.ddr_mhz = number("/sys/devices/system/cpu/bus_dcvs/DDR/cur_freq") / 1000.;
-        v.cpu_c = hottest(src.cpu);
-        v.reg_c = hottest(src.reg);
-        v.pmic = src.pmic;
-        v.ddr_c = hottest(src.ddr);
-        v.cpu_w = number(src.cpu_w) / 1e6;
-        v.gpu_w = number(src.gpu_w) / 1e6;
-        v.cpu_load = cpu.next();
-        memory(v);
-        battery.read(v);
+        if (peer < 0 || !request(peer, pending, v)) {
+            if (!local) local.reset(new Sampler);
+            v = local->sample();
+        }
         std::unique_lock<std::mutex> guard(lock);
         last = v;
         if (wake.wait_for(guard, std::chrono::seconds(1), [this] { return stop; })) break;
     }
-    if (dsp >= 0) close(dsp);
+}
+
+void Meter::serve(int fd) {
+    std::unique_ptr<Sampler> src;
+    char cmd;
+    while (TEMP_FAILURE_RETRY(recv(fd, &cmd, 1, 0)) == 1 && cmd == '?') {
+        if (!src) src.reset(new Sampler);
+        const Reading v = src->sample();
+        if (TEMP_FAILURE_RETRY(send(fd, &v, sizeof(v), MSG_NOSIGNAL)) != sizeof(v)) break;
+    }
 }

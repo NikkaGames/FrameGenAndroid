@@ -32,6 +32,8 @@ final class Player {
     private static native void arrived(long player);
     static native Rect hudRect(int w, int h, int pct);
     static native void overlay(long player, int pct);
+    static native int meterPeer(long player);
+    static native void serveHud(int fd);
     static long open(AssetManager assets, SurfaceTexture input, Surface out, int w, int h, int fps, float hz) {
         return start(assets, input, out, w, h, fps, hz, true);
     }

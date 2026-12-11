@@ -6,6 +6,7 @@ import android.os.Bundle;
 import android.hardware.display.VirtualDisplay;
 import android.view.Surface;
 import android.os.Parcel;
+import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.view.InputEvent;
 import android.view.MotionEvent;
@@ -191,6 +192,23 @@ public final class RootSide {
         if (cfg == null) throw new IOException("Missing game surface");
         Surface surface = cfg.getParcelable("surface");
         if (surface == null) throw new IOException("Missing game surface");
+        final ParcelFileDescriptor meter = cfg.getParcelable("meter");
+        if (meter != null) {
+            Thread sensors = new Thread(new Runnable() {
+                public void run() {
+                    try {
+                        Player.serveHud(meter.getFd());
+                    } catch (LinkageError e) {
+                        android.util.Log.w("Interp", "Root HUD sensors unavailable", e);
+                    } finally {
+                        try { meter.close(); }
+                        catch (IOException e) { android.util.Log.d("Interp", "Meter descriptor already closed", e); }
+                    }
+                }
+            }, "Interp-meter");
+            sensors.setDaemon(true);
+            sensors.start();
+        }
         VirtualDisplay screen = null;
         try {
             screen = GameDisp.open(surface, cfg.getInt("width"), cfg.getInt("height"),

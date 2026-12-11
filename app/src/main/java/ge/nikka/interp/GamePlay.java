@@ -12,6 +12,7 @@ import android.hardware.display.DisplayManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Gravity;
@@ -40,6 +41,7 @@ public class GamePlay extends Activity implements SurfaceHolder.Callback, RootLi
     private TextView status;
     private Player.Input texture;
     private Surface feed;
+    private ParcelFileDescriptor meter;
     private Display screen;
     private String ticket;
     private RootLink link;
@@ -160,13 +162,15 @@ public class GamePlay extends Activity implements SurfaceHolder.Callback, RootLi
             texture.setDefaultBufferSize(srcW, srcH);
             feed = new Surface(texture);
             player = Player.start(getAssets(), texture, holder.getSurface(), srcW, srcH, fps, hz, options.getBoolean("npu", true));
+            int peer = Player.meterPeer(player);
+            if (peer >= 0) meter = ParcelFileDescriptor.adoptFd(peer);
             if (fps == 0) texture.watch(player);
             Player.overlay(player, getSharedPreferences("options", MODE_PRIVATE).getInt("overlay", MainActivity.HUD_SIZE));
             int dpi = Math.max(1, Math.round(getResources().getDisplayMetrics().densityDpi * scale));
-            ticket = FrameFeed.offer(feed, srcW, srcH, dpi, fps == 0 ? 60 : fps, app);
+            ticket = FrameFeed.offer(feed, srcW, srcH, dpi, fps == 0 ? 60 : fps, app, meter);
             // Android allocates a range of 100000 UIDs to each user/profile.
             int user = android.os.Process.myUid() / 100000;
-            link = new RootLink(getApplicationInfo().sourceDir, ticket, user, this);
+            link = new RootLink(getApplicationInfo(), ticket, user, this);
             link.start();
             ui.post(check);
         } catch (Exception e) {
@@ -177,6 +181,7 @@ public class GamePlay extends Activity implements SurfaceHolder.Callback, RootLi
     }
 
     public void ready(int display) {
+        closeFd();
         if (ending || isFinishing()) return;
         screen = ((DisplayManager)getSystemService(DISPLAY_SERVICE)).getDisplay(display);
         if (screen == null) {
@@ -283,11 +288,22 @@ public class GamePlay extends Activity implements SurfaceHolder.Callback, RootLi
         ui.removeCallbacks(pickRate);
         ui.removeCallbacks(check);
         FrameFeed.cancel(ticket);
+        closeFd();
         if (link != null) link.close();
         if (texture != null) texture.unwatch();
         if (player != 0) Player.close(player);
         if (feed != null) feed.release();
         if (texture != null) texture.release();
         player = 0;
+    }
+
+    private void closeFd() {
+        if (meter == null) return;
+        try {
+            meter.close();
+        } catch (java.io.IOException e) {
+            Log.d("Interp", "Meter descriptor already closed", e);
+        }
+        meter = null;
     }
 }
