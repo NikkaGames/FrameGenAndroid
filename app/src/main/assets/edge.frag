@@ -110,7 +110,9 @@ void main() {
     vec4 tr = texture2D(field, (cell + vec2(1.0, 0.0)) / grid);
     vec4 bl = texture2D(field, (cell + vec2(0.0, 1.0)) / grid);
     vec4 br = texture2D(field, (cell + 1.0) / grid);
-    bool uniform_v = all(equal(tl.rg, tr.rg)) && all(equal(tl.rg, bl.rg)) && all(equal(tl.rg, br.rg));
+    // Consecutive equal vectors have the same score. Keep their first occurrence in scan order.
+    bvec3 changed = bvec3(any(notEqual(tl.rg, tr.rg)), any(notEqual(tr.rg, bl.rg)), any(notEqual(bl.rg, br.rg)));
+    bool uniform_v = !any(changed);
 #ifndef LONG_PAIR
     vec2 cam = motion(texture2D(pan, vec2(0.5)).rg), v = motion(fieldVal.rg);
     // Resolve the foreground at the pair midpoint so all output phases share its motion.
@@ -122,9 +124,9 @@ void main() {
         occlude(vec2(0.0), cam, back, held, score);
         if (!uniform_v) {
             occlude(motion(tl.rg), cam, back, held, score);
-            occlude(motion(tr.rg), cam, back, held, score);
-            occlude(motion(bl.rg), cam, back, held, score);
-            occlude(motion(br.rg), cam, back, held, score);
+            if (changed.x) occlude(motion(tr.rg), cam, back, held, score);
+            if (changed.y) occlude(motion(bl.rg), cam, back, held, score);
+            if (changed.z) occlude(motion(br.rg), cam, back, held, score);
         }
         for (int side = -1; side <= 1; side += 2) {
             vec2 at = uv + float(side) * 0.3 * v * pixel;
@@ -165,20 +167,20 @@ void main() {
     float rank = edge_err(base, bias, color) - vote;
     best.ba = colorKey(color);
     offer(motion(tl.rg), best, rank);
-    offer(motion(tr.rg), best, rank);
-    offer(motion(bl.rg), best, rank);
-    offer(motion(br.rg), best, rank);
+    if (changed.x) offer(motion(tr.rg), best, rank);
+    if (changed.y) offer(motion(bl.rg), best, rank);
+    if (changed.z) offer(motion(br.rg), best, rank);
     offer(left, best, rank);
-    offer(right, best, rank);
+    if (any(notEqual(right, left))) offer(right, best, rank);
     offer(a, best, rank);
-    offer(b, best, rank);
+    if (any(notEqual(b, a))) offer(b, best, rank);
     if (rank > -0.062) {
         for (int i = 0; i < 4; ++i) {
             vec2 dir = i == 0 ? vec2(12.0, 0.0) : (i == 1 ? vec2(0.0, 12.0) :
                       (i == 2 ? vec2(-12.0, 0.0) : vec2(0.0, -12.0)));
             vec4 pair = texture2D(paths, uv + dir * pixel);
             offer(side(pair, true), best, rank);
-            offer(side(pair, false), best, rank);
+            if (any(notEqual(pair.rg, pair.ba))) offer(side(pair, false), best, rank);
         }
     }
     if (dot(left-right, left-right) < 45.0) offer(0.5 * (left + right), best, rank);
@@ -189,9 +191,9 @@ void main() {
     mediump vec3 back = 0.5 * (a + b);
     float rank = diff(a, b);
     choose(tl, span, back, best, rank);
-    choose(tr, span, back, best, rank);
-    choose(bl, span, back, best, rank);
-    choose(br, span, back, best, rank);
+    if (changed.x) choose(tr, span, back, best, rank);
+    if (changed.y) choose(bl, span, back, best, rank);
+    if (changed.z) choose(br, span, back, best, rank);
 #endif
     vec2 code = codeVec(best.rg);
     gl_FragColor = vec4((128.0 + code) / 255.0, best.ba);

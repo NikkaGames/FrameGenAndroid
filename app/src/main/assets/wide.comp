@@ -3,9 +3,39 @@ layout(binding = 0, rgba8) writeonly uniform highp image2D field;
 uniform highp sampler2D centers;
 shared vec2 base, alt, nearby, best;
 shared float score, costs[81];
+shared uint first, second;
+shared int winners[9];
 
 vec2 offset_at(int i, float side) {
     return vec2(mod(float(i), side), floor(float(i) / side)) - floor(side * 0.5);
+}
+
+vec2 seed_vec(uint key) {
+    return trials(vec2(float(key & 63u), float((key >> 7u) & 63u)) - 18.0);
+}
+
+void seed_map(int id) {
+    uvec2 pair = uvec2(0xffffffffu);
+    if (id < 37) {
+        float y = float(id - 18);
+        vec4 bytes = floor(texture2D(rows, uv + vec2(y * lane, 0.0)) * 255.0 + 0.5);
+        uvec2 cost = uvec2(mod(bytes.rb, 4.0) * 256.0 + bytes.ga);
+        uvec2 col = uvec2(floor(bytes.rb / 4.0));
+        // Break equal 10-bit costs by their original row and slot, before the column index.
+        uint slot = 2u * uint(id);
+        uvec2 key = (cost << 13u) | (uvec2(slot, slot + 1u) << 6u) | col;
+        pair = uvec2(min(key.x, key.y), max(key.x, key.y));
+    }
+    if (id == 0) { first = 0xffffffffu; second = 0xffffffffu; }
+    memoryBarrierShared();
+    barrier();
+    if (id < 37) atomicMin(first, pair.x);
+    memoryBarrierShared();
+    barrier();
+    if (id < 37) atomicMin(second, pair.x == first ? pair.y : pair.x);
+    memoryBarrierShared();
+    barrier();
+    if (id == 0) { base = seed_vec(first); alt = seed_vec(second); }
 }
 
 void scan_box(vec2 origin, vec3 a, vec3 b, vec3 c, vec3 e) {
@@ -13,11 +43,17 @@ void scan_box(vec2 origin, vec3 a, vec3 b, vec3 c, vec3 e) {
     costs[id] = detail(origin + offset_at(id, 9.0), a, b, c, e);
     memoryBarrierShared();
     barrier();
+    if (id < 9) {
+        int start = 9 * id, pick = start;
+        for (int i = 1; i < 9; ++i) if (costs[start + i] < costs[pick]) pick = start + i;
+        winners[id] = pick;
+    }
+    memoryBarrierShared();
+    barrier();
     if (id == 0) {
-        // Strict comparisons retain the first displacement with the minimum cost.
-        for (int i = 0; i < 81; ++i) {
-            if (costs[i] < score) { score = costs[i]; best = origin + offset_at(i, 9.0); }
-        }
+        int pick = winners[0];
+        for (int i = 1; i < 9; ++i) if (costs[winners[i]] < costs[pick]) pick = winners[i];
+        if (costs[pick] < score) { score = costs[pick]; best = origin + offset_at(pick, 9.0); }
     }
     memoryBarrierShared();
     barrier();
@@ -36,8 +72,8 @@ void main() {
     vec3 b = texture2D(colorA, uv + vec2(19.0, 11.0) * pixel).rgb;
     vec3 c = texture2D(colorA, uv + vec2(-13.0, 21.0) * pixel).rgb;
     vec3 e = texture2D(colorA, uv + vec2(7.0, -19.0) * pixel).rgb;
+    seed_map(id);
     if (id == 0) {
-        seeds(base, alt);
         best = base;
         score = detail(base, a, b, c, e);
     }
