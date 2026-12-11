@@ -7,6 +7,7 @@
 #include <memory>
 
 GLuint load_gl(AAssetManager* assets, const char* vertex, const char* frag);
+class Hints;
 
 class Gpu {
 public:
@@ -14,7 +15,7 @@ public:
     ~Gpu();
     void reset();
     int64_t latch();
-    void copy_to(int slot);
+    void copy_to(int slot, bool blend = true);
     void probe(int64_t frame, bool near = false, bool grid = false, bool wide = true, bool slow = false);
     int64_t poll(int64_t* jump = nullptr, int64_t* pause = nullptr, int* extra = nullptr);
     void coarse(int older, int newer);
@@ -29,6 +30,9 @@ private:
     std::unique_ptr<Search> candidates;
     struct Pins;
     std::unique_ptr<Pins> pins;
+    std::unique_ptr<Hints> hints;
+    GLuint hinted = 0;
+    GLint hint_at = -1;
     struct Query;
     std::unique_ptr<Query> query;
     void stride(int64_t frame, bool grid);

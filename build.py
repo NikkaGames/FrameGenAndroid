@@ -60,7 +60,7 @@ with tempfile.TemporaryDirectory(dir=build) as directory:
     work = Path(directory)
     apk = work / "unsigned.apk"
     run(sdk / "aapt", "package", "-f", "-M", src / "AndroidManifest.xml", "-I", android, "-S",
-        src / "res", "-A", src / "assets", "--version-code", "41", "--version-name", "0.41", "-J", work, "-F", apk)
+        src / "res", "-A", src / "assets", "--version-code", "42", "--version-name", "0.42", "-J", work, "-F", apk)
     classes = work / "classes"
     classes.mkdir()
     run(*java, "-jar", ecj, "-1.7", "-proc:none", "-encoding", "UTF-8", "-bootclasspath", android,
@@ -73,8 +73,9 @@ with tempfile.TemporaryDirectory(dir=build) as directory:
         "--lib", android, "--output", work, jar)
     with zipfile.ZipFile(apk, "a", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.write(work / "classes.dex", "classes.dex")
-        lib = Path("lib/arm64-v8a/libinterp.so")
-        archive.write(build / "native" / lib, str(lib))
+        libs = Path("lib/arm64-v8a")
+        for source, name in (("libinterp.so", "libinterp.so"), ("motion", "libmotion.so")):
+            archive.write(build / "native" / libs / source, str(libs / name))
     key = cache / "debug.jks"
     if not key.exists():
         run("keytool", "-genkeypair", "-keystore", key, "-storepass", "android", "-keypass",

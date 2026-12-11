@@ -231,7 +231,7 @@ private:
         // A fresh automatic session has no measured input interval yet.
         const bool blend = (!automatic || observed > 0) && timing->can_mix();
         if ((blend || due) && timing->accept(stamp)) {
-            gpu->copy_to(timing->push(now));
+            gpu->copy_to(timing->push(now), blend);
             if (blend) {
                 const int64_t id = timing->probe_id();
                 gpu->probe(id, timing->near_hold(id), timing->on_grid(), timing->wide_probe(), timing->stride_on());

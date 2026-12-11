@@ -32,7 +32,9 @@ At 36 FPS or below, the renderer fits a projective camera transform from tracked
 
 On compatible OpenGL ES 3.1 GPUs, compute shaders evaluate motion candidates in parallel. They accelerate foreground tracking at low input rates and regional motion searches at higher input rates. The fragment-shader search supports devices without this compute path.
 
-The OpenGL ES renderer supports devices without an NPU. At low input rates, compatible OpenGL ES 3 GPUs can reuse stationary-edge decisions across outputs when the display and capture dimensions match and the output rate is at least three times the input rate. Pixels near a decision threshold use the original edge calculation.
+FrameGenAndroid automatically uses a hardware NPU for regional motion search when Android exposes a compatible NNAPI accelerator or Qualcomm HTP delegate. The NPU compares nine horizontal displacements for each block in a small copy of the game frame. The GPU checks those candidates against the captured frames. If a result misses its frame pair or the accelerator is unavailable, OpenGL ES performs the full search. The display thread never waits for inference.
+
+At low input rates, compatible OpenGL ES 3 GPUs can reuse stationary-edge decisions across outputs when the display and capture dimensions match and the output rate is at least three times the input rate. Pixels near a decision threshold use the original edge calculation.
 
 ## Build
 

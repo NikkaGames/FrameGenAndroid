@@ -1,4 +1,5 @@
 #include "gpu.h"
+#include "hints.h"
 #include <EGL/egl.h>
 #include <GLES3/gl31.h>
 #include <GLES2/gl2ext.h>
@@ -553,12 +554,17 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
     glUseProgram(minimum);
     min_side = glGetUniformLocation(minimum, "side");
     glUniform1i(glGetUniformLocation(minimum, "source"), 0);
-    glUseProgram(search);
-    glUniform1i(glGetUniformLocation(search, "colorA"), 2);
-    glUniform1i(glGetUniformLocation(search, "colorB"), 3);
-    glUniform1i(glGetUniformLocation(search, "history"), 4);
-    glUniform1i(glGetUniformLocation(search, "pan"), 5);
-    glUniform2f(glGetUniformLocation(search, "cell"), 1.f / wide_w, 1.f / wide_h);
+    auto bind_row = [&](GLuint pass) {
+        glUseProgram(pass);
+        glUniform1i(glGetUniformLocation(pass, "newer"), 1);
+        glUniform1i(glGetUniformLocation(pass, "colorA"), 2);
+        glUniform1i(glGetUniformLocation(pass, "colorB"), 3);
+        glUniform1i(glGetUniformLocation(pass, "history"), 4);
+        glUniform1i(glGetUniformLocation(pass, "pan"), 5);
+        glUniform2f(glGetUniformLocation(pass, "pixel"), dx, dy);
+        glUniform2f(glGetUniformLocation(pass, "cell"), 1.f / wide_w, 1.f / wide_h);
+    };
+    bind_row(search);
     glUseProgram(wide);
     glUniform1i(glGetUniformLocation(wide, "rows"), 0);
     glUniform1i(glGetUniformLocation(wide, "colorA"), 2);
@@ -659,6 +665,14 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
         }
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
     }
+    try {
+        hinted = program(vert, "#define USE_HINT\n" + motion_src("search.frag"));
+        bind_row(hinted);
+        hint_at = glGetUniformLocation(hinted, "offsets[0]");
+        if (hint_at >= 0) hints.reset(new Hints(assets));
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "Motion hints unavailable: %s\n", e.what());
+    }
     if (pair_map) glDeleteShader(guide_vs);
     glDeleteShader(vert);
     if (ASurfaceTexture_attachToGLContext(source, tex[external]) != 0)
@@ -667,6 +681,7 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
 }
 
 Gpu::~Gpu() {
+    if (hinted) glDeleteProgram(hinted);
     for (GLuint pass : {match, sides, support, object, front, corners, view_row, view_vec, rank, fit, project, curve, resolve, pan_show,
                         survey, smooth, expose, gather, segment, blend})
         if (pass) glDeleteProgram(pass);
@@ -678,6 +693,7 @@ Gpu::~Gpu() {
 }
 
 void Gpu::reset() {
+    if (hints) hints->reset();
     // Timing starts a new sequence of slot IDs after a source-rate change.
     std::fill_n(query->serial, Query::count, int64_t(-1));
     query->pending = 0;
@@ -703,7 +719,7 @@ int64_t Gpu::latch() {
     return stamp;
 }
 
-void Gpu::copy_to(int slot) {
+void Gpu::copy_to(int slot, bool blend) {
     if (expose) {
         serial[slot] = ++sequence;
         stamps[slot] = stamp;
@@ -729,6 +745,7 @@ void Gpu::copy_to(int slot) {
     glUseProgram(reduce);
     glBindTexture(GL_TEXTURE_2D, tex[patch0 + slot]);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    if (hints) hints->copy(slot, tex[small0 + slot], blit, blend);
 }
 
 void Gpu::bind_pair(int older, int newer, GLenum unit) const {
@@ -958,7 +975,7 @@ void Gpu::regional(int older, int newer) {
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     glBindFramebuffer(GL_FRAMEBUFFER, fbo[rows]);
     glViewport(0, 0, row_count * wide_w, wide_h);
-    glUseProgram(search);
+    if (!hints || !hints->use(older, newer, hinted, hint_at)) glUseProgram(search);
     bind_pair(small0 + older, small0 + newer);
     bind_pair(older, newer, GL_TEXTURE2);
     glActiveTexture(GL_TEXTURE4);
