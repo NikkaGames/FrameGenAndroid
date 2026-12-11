@@ -31,6 +31,7 @@ final class RootLink {
     private volatile boolean closed;
     private volatile boolean ready;
     private int scale;
+    private boolean npu;
 
     RootLink(String apk, String ticket, int user, Client client) {
         this.client = client;
@@ -39,13 +40,14 @@ final class RootLink {
                 " " + ticket + " " + user;
     }
 
-    RootLink(ApplicationInfo app, int user, int panel, int fps, int hz, int edge, boolean launch, int scale, String target, Monitor client) {
+    RootLink(ApplicationInfo app, int user, int panel, int fps, int hz, int edge, boolean launch, int scale, String target, boolean npu, Monitor client) {
         this.client = client;
         this.scale = scale;
+        this.npu = npu;
         command = "export CLASSPATH='" + app.sourceDir.replace("'", "'\\''") +
                 "'; exec /system/bin/app_process '-Djava.library.path=" +
                 app.nativeLibraryDir.replace("'", "'\\''") + "' /system/bin " + GameHost.class.getName() +
-                " " + user + " " + panel + " " + fps + " " + hz + " " + edge + " " + launch + " " + scale + " " + Target.name(target);
+                " " + user + " " + panel + " " + fps + " " + hz + " " + edge + " " + launch + " " + scale + " " + Target.name(target) + " " + npu;
     }
 
     void start() {
@@ -108,7 +110,7 @@ final class RootLink {
         if (closed || ready) return;
         ready = true;
         startIO(proc);
-        if (client instanceof Monitor) scale(scale);
+        if (client instanceof Monitor) settings(scale, npu);
         main.post(new Runnable() {
             public void run() {
                 if (!closed) client.ready(display);
@@ -116,11 +118,12 @@ final class RootLink {
         });
     }
 
-    synchronized void scale(int pct) {
+    synchronized void settings(int pct, boolean on) {
         scale = pct;
+        npu = on;
         if (closed || !ready) return;
         events.clear();
-        events.offer(new byte[] {(byte)pct});
+        events.offer(new byte[] {(byte)pct, (byte)(on ? 1 : 0)});
     }
 
     private void startIO(final Process proc) {

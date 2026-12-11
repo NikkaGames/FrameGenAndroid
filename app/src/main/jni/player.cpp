@@ -77,8 +77,8 @@ class Player {
 public:
     const jobject asset_ref;
     Player(jobject ref, AAssetManager* assets, ASurfaceTexture* source, ANativeWindow* window,
-           int w, int h, int fps, float hz) : asset_ref(ref), assets(assets), source(source), window(window),
-           width(w), height(h), automatic(fps == 0), game_fps(fps ? fps : 60), mode_hz(hz),
+           int w, int h, int fps, float hz, bool npu) : asset_ref(ref), assets(assets), source(source), window(window),
+           width(w), height(h), automatic(fps == 0), game_fps(fps ? fps : 60), use_npu(npu), mode_hz(hz),
            timing(new Timing(game_fps, hz > 0.f ? hz : game_fps)) {}
     ~Player() {
         live = false;
@@ -96,6 +96,7 @@ public:
     void set_rate(float value) { mode_hz.store(value, std::memory_order_relaxed); }
     void set_panel(float value) { panel_hz.store(value, std::memory_order_relaxed); }
     void set_hud(int pct) { scale.store(pct, std::memory_order_relaxed); }
+    void set_npu(bool on) { use_npu.store(on, std::memory_order_relaxed); }
     void arrived() {
         queued.fetch_add(1, std::memory_order_relaxed);
         if (sample_in.load(std::memory_order_relaxed)) {
@@ -135,6 +136,7 @@ private:
     std::atomic<bool> sample_in{false};
     std::atomic<int> detected{0};
     int observed = 0;
+    std::atomic<bool> use_npu;
     std::atomic<float> mode_hz, panel_hz{0.f};
     std::atomic<int> scale{0};
     std::unique_ptr<Hud> hud;
@@ -178,7 +180,7 @@ private:
         if (Timing::long_gap(fps) != Timing::long_gap(game_fps)) {
             // Detach the external texture before attaching the other shader pipeline.
             gpu.reset();
-            gpu.reset(new Gpu(assets, source, width, height, fps));
+            gpu.reset(new Gpu(assets, source, width, height, fps, use_npu.load()));
         } else gpu->reset();
         game_fps = fps;
         const float target = mode > 0.f ? mode : fps;
@@ -195,6 +197,7 @@ private:
     }
 
     void present(int64_t now) {
+        gpu->set_npu(assets, use_npu.load(std::memory_order_relaxed));
         float mode = mode_hz.load(std::memory_order_relaxed);
         float panel = panel_hz.load(std::memory_order_relaxed);
         if (mode > 0.f && (mode != applied || panel != physical)) {
@@ -260,7 +263,7 @@ private:
             gpu->draw(a, b, frame.phase, w, h, std::lround(rate) >= 3 * game_fps);
             if (pct) {
                 if (!hud) hud.reset(new Hud(assets));
-                hud->draw(w, h, pct, out_rate.load(), detected.load(), now);
+                hud->draw(w, h, pct, out_rate.load(), detected.load(), gpu->npu_use(), now);
             } else if (hud) hud.reset();
             if (!eglSwapBuffers(egl->display, egl->surface))
                 throw std::runtime_error("Could not present a game frame");
@@ -306,7 +309,7 @@ private:
             if (!loop) throw std::runtime_error("Cannot create render looper");
             ctx.open(window);
             egl = &ctx;
-            gpu.reset(new Gpu(assets, source, width, height, game_fps));
+            gpu.reset(new Gpu(assets, source, width, height, game_fps, use_npu.load()));
             if (!automatic) detected = game_fps;
             clock = AChoreographer_getInstance();
             if (!clock) throw std::runtime_error("Display vsync is unavailable");
@@ -330,8 +333,8 @@ private:
 }
 
 extern "C" JNIEXPORT jlong JNICALL
-Java_ge_nikka_interp_Player_open(JNIEnv* env, jclass, jobject res, jobject input, jobject output,
-                                 jint w, jint h, jint fps, jfloat target) {
+Java_ge_nikka_interp_Player_start(JNIEnv* env, jclass, jobject res, jobject input, jobject output,
+                                  jint w, jint h, jint fps, jfloat target, jboolean npu) {
     auto assets = res ? AAssetManager_fromJava(env, res) : nullptr;
     std::unique_ptr<ASurfaceTexture, decltype(&ASurfaceTexture_release)> source(
             input ? ASurfaceTexture_fromSurfaceTexture(env, input) : nullptr, ASurfaceTexture_release);
@@ -351,7 +354,7 @@ Java_ge_nikka_interp_Player_open(JNIEnv* env, jclass, jobject res, jobject input
         return 0;
     }
     try {
-        std::unique_ptr<Player> player(new Player(ref, assets, source.get(), window.get(), w, h, fps, target));
+        std::unique_ptr<Player> player(new Player(ref, assets, source.get(), window.get(), w, h, fps, target, npu));
         source.release();
         window.release();
         player->start();
@@ -405,6 +408,11 @@ Java_ge_nikka_interp_Player_issue(JNIEnv* env, jclass, jlong handle) {
 extern "C" JNIEXPORT jboolean JNICALL
 Java_ge_nikka_interp_Player_shown(JNIEnv*, jclass, jlong handle) {
     return reinterpret_cast<Player*>(handle)->visible();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_ge_nikka_interp_Player_npu(JNIEnv*, jclass, jlong handle, jboolean on) {
+    reinterpret_cast<Player*>(handle)->set_npu(on);
 }
 
 extern "C" JNIEXPORT void JNICALL

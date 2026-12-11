@@ -60,14 +60,15 @@ public final class PlaySvc extends Service implements RootLink.Monitor, SharedPr
         link = new RootLink(getApplicationInfo(), android.os.Process.myUid() / 100000,
                 intent.getIntExtra("panel", 0), intent.getIntExtra("fps", 0),
                 intent.getIntExtra("hz", MainActivity.MAX), intent.getIntExtra("edge", MainActivity.NATIVE),
-                launch, options.getInt("overlay", MainActivity.HUD_SIZE), target, this);
+                launch, options.getInt("overlay", MainActivity.HUD_SIZE), target, options.getBoolean("npu", true), this);
         link.start();
         return START_REDELIVER_INTENT;
     }
 
     public void ready(int display) { status("Waiting for game frames"); }
     public void onSharedPreferenceChanged(SharedPreferences prefs, String name) {
-        if ("overlay".equals(name) && link != null) link.scale(prefs.getInt(name, MainActivity.HUD_SIZE));
+        if (("overlay".equals(name) || "npu".equals(name)) && link != null)
+            link.settings(prefs.getInt("overlay", MainActivity.HUD_SIZE), prefs.getBoolean("npu", true));
     }
     public void status(String text) { notes.notify(NOTICE, notice(text)); }
     public void ended() { stopSelf(); }

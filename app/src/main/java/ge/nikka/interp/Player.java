@@ -32,7 +32,11 @@ final class Player {
     private static native void arrived(long player);
     static native Rect hudRect(int w, int h, int pct);
     static native void overlay(long player, int pct);
-    static native long open(AssetManager assets, SurfaceTexture input, Surface out, int w, int h, int fps, float hz);
+    static long open(AssetManager assets, SurfaceTexture input, Surface out, int w, int h, int fps, float hz) {
+        return start(assets, input, out, w, h, fps, hz, true);
+    }
+    static native long start(AssetManager assets, SurfaceTexture input, Surface out, int w, int h, int fps, float hz, boolean npu);
+    static native void npu(long player, boolean enabled);
     static native void rate(long player, float hz);
     static native void panel(long player, float hz);
     static native boolean shown(long player);

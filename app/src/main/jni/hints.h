@@ -3,6 +3,9 @@
 #include <memory>
 #include <GLES2/gl2.h>
 
+enum class NpuState { off, starting, active, missing };
+struct NpuUse { NpuState state; unsigned pairs; };
+
 class Hints {
 public:
     explicit Hints(AAssetManager* assets);
@@ -10,6 +13,7 @@ public:
     void reset();
     void copy(int slot, GLuint texture, GLuint blit, bool blend);
     bool use(int older, int newer, GLuint pass, GLint table);
+    NpuUse usage() const;
 private:
     struct State;
     std::unique_ptr<State> state;

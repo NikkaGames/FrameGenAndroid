@@ -312,7 +312,7 @@ struct Gpu::Query {
     }
 };
 
-Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
+Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, bool npu)
     : source(input), width(w), height(h), map_w(map_side(w, std::max(w, h), fps)),
       map_h(map_side(h, std::max(w, h), fps)), tiles_x((map_w + 17) / 18), tiles_y((map_h + 17) / 18),
       fine_w((map_w + 11) / 12), fine_h((map_h + 11) / 12),
@@ -669,7 +669,6 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
         hinted = program(vert, "#define USE_HINT\n" + motion_src("search.frag"));
         bind_row(hinted);
         hint_at = glGetUniformLocation(hinted, "offsets[0]");
-        if (hint_at >= 0) hints.reset(new Hints(assets));
     } catch (const std::exception& e) {
         std::fprintf(stderr, "Motion hints unavailable: %s\n", e.what());
     }
@@ -678,6 +677,22 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps)
     if (ASurfaceTexture_attachToGLContext(source, tex[external]) != 0)
         throw std::runtime_error("Could not attach the game texture");
     bind_tex(GL_TEXTURE_EXTERNAL_OES, tex[external]);
+    set_npu(assets, npu);
+}
+
+void Gpu::set_npu(AAssetManager* assets, bool enabled) {
+    if (npu_on == enabled) return;
+    npu_on = enabled;
+    if (!enabled) hints.reset();
+    else if (hint_at >= 0) {
+        try { hints.reset(new Hints(assets)); }
+        catch (const std::exception& e) { std::fprintf(stderr, "Motion hints unavailable: %s\n", e.what()); }
+    }
+}
+
+NpuUse Gpu::npu_use() const {
+    if (hints) return hints->usage();
+    return {npu_on ? NpuState::missing : NpuState::off, 0};
 }
 
 Gpu::~Gpu() {

@@ -12,10 +12,12 @@ import android.view.Display;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.CompoundButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
+import android.widget.Switch;
 import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.TreeMap;
@@ -27,6 +29,9 @@ public class MainActivity extends Page {
     private TextView name, pkg, output, res, hud, status;
     private ImageView icon;
     private Button launch, stop;
+    private Switch npu;
+    private TextView chip;
+    private boolean probing;
 
     static float target(Display.Mode mode) { return Math.min(185f, mode.getRefreshRate()); }
 
@@ -140,6 +145,23 @@ public class MainActivity extends Page {
         res = setting(render, "Capture resolution", new View.OnClickListener() {
             public void onClick(View v) { choices(false); }
         });
+        rule(render);
+        npu = new Switch(this);
+        npu.setText("NPU acceleration");
+        npu.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        npu.setTextColor(INK);
+        npu.setTextSize(15);
+        npu.setMinHeight(dp(48));
+        npu.setEnabled(false);
+        npu.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            public void onCheckedChanged(CompoundButton button, boolean on) {
+                if (button.isEnabled()) prefs.edit().putBoolean("npu", on).apply();
+            }
+        });
+        render.addView(npu, -1, -2);
+        chip = type("", 13, MUTED, false);
+        chip.setPadding(0, 0, 0, dp(10));
+        render.addView(chip);
 
         gap(opts, 20);
         LinearLayout overlay = card(opts, "Performance HUD");
@@ -272,7 +294,41 @@ public class MainActivity extends Page {
             if (isTaskRoot()) finishAndRemoveTask(); else finish();
         } else startActivityForResult(play, 1);
     }
-    @Override protected void onResume() { super.onResume(); refresh(); }
+    private void checkNpu() {
+        if (probing) return;
+        probing = true;
+        npu.setEnabled(false);
+        npu.setAlpha(.45f);
+        chip.setText("Checking hardware…");
+        new Thread(new Runnable() {
+            public void run() {
+                String result = null;
+                String status = "No supported NPU available";
+                try {
+                    result = NpuInfo.detect(getApplicationContext());
+                } catch (java.io.IOException | SecurityException e) {
+                    status = "Hardware check unavailable";
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    status = "Hardware check interrupted";
+                }
+                final boolean ready = result != null;
+                final String detail = ready ? result : status;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        probing = false;
+                        if (isFinishing() || isDestroyed()) return;
+                        npu.setChecked(ready && prefs.getBoolean("npu", true));
+                        npu.setEnabled(ready);
+                        npu.setAlpha(ready ? 1f : .45f);
+                        chip.setText(detail);
+                    }
+                });
+            }
+        }, "Interp-npu-check").start();
+    }
+
+    @Override protected void onResume() { super.onResume(); refresh(); checkNpu(); }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request == 1 && data != null && data.hasExtra("error"))

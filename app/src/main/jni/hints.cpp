@@ -47,7 +47,7 @@ struct Hints::State {
     struct Result { uint64_t a = 0, b = 0; match::Grid data{}; };
     Result results[Timing::slots];
     uint64_t current[Timing::slots]{}, serial = 0;
-    std::atomic<bool> online{false};
+    std::atomic<bool> online{false}, starting{false};
     bool stop = false, failed = false;
     int fd = -1, used = 0;
     pid_t pid = -1;
@@ -108,8 +108,10 @@ struct Hints::State {
         close(ends[1]);
         if (child < 0) return;
         pid = child;
+        starting = true;
         thread = std::thread([this, bytes = std::move(bytes)]() mutable {
             run(std::move(bytes));
+            starting = false;
             reap();
         });
     }
@@ -135,6 +137,7 @@ struct Hints::State {
         timeout = {1, 0};
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
         online = true;
+        starting = false;
         match::Pair pair;
         uint64_t previous = 0;
         for (;;) {
@@ -241,6 +244,11 @@ struct Hints::State {
 
 Hints::Hints(AAssetManager* assets) : state(new State) { state->open(assets); }
 Hints::~Hints() = default;
+
+NpuUse Hints::usage() const {
+    if (state->online && !state->failed) return {NpuState::active, unsigned(state->used)};
+    return {state->starting ? NpuState::starting : NpuState::missing, 0};
+}
 
 void Hints::reset() {
     ++state->serial;

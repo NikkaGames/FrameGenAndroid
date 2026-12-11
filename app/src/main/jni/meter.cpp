@@ -6,10 +6,18 @@
 #include <cstdlib>
 #include <cstring>
 #include <dirent.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
 #include <string>
 #include <vector>
 
 namespace {
+double dsp_load(int fd, unsigned long query) {
+    uint32_t percent = 0;
+    return fd >= 0 && ioctl(fd, query, &percent) == 0 && percent <= 100 ? double(percent) : NAN;
+}
+
 std::string line(const std::string& path) {
     FILE* f = path.empty() ? nullptr : std::fopen(path.c_str(), "r");
     if (!f) return {};
@@ -231,11 +239,15 @@ void Meter::poll() {
     Battery battery;
     CpuLoad cpu;
     const std::string gpu = "/sys/class/kgsl/kgsl-3d0/";
+    int dsp = open("/dev/sysmon_subsystem_stats", O_RDONLY | O_CLOEXEC);
     for (;;) {
         Reading v;
         v.gpu_c = number(gpu + "temp") / 1000.;
         v.gpu_load = number(gpu + "gpu_busy_percentage");
         v.gpu_mhz = number(gpu + "gpuclk") / 1e6;
+        // Qualcomm sysmon reports separate, device-wide matrix and vector engine loads.
+        v.hmx = dsp_load(dsp, _IOR('q', 2, uint32_t));
+        v.hvx = dsp_load(dsp, _IOR('q', 1, uint32_t));
         if (!std::isfinite(v.gpu_c)) v.gpu_c = number("/sys/kernel/gpu/gpu_tmu") / 1000.;
         if (!std::isfinite(v.gpu_load)) v.gpu_load = number("/sys/kernel/gpu/gpu_busy");
         if (!std::isfinite(v.gpu_mhz)) v.gpu_mhz = number("/sys/kernel/gpu/gpu_clock");
@@ -251,6 +263,7 @@ void Meter::poll() {
         battery.read(v);
         std::unique_lock<std::mutex> guard(lock);
         last = v;
-        if (wake.wait_for(guard, std::chrono::seconds(1), [this] { return stop; })) return;
+        if (wake.wait_for(guard, std::chrono::seconds(1), [this] { return stop; })) break;
     }
+    if (dsp >= 0) close(dsp);
 }

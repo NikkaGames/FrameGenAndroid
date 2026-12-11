@@ -91,7 +91,7 @@ float Hud::extent(const char* str, float size) const {
     return span;
 }
 
-void Hud::build(int fps, int input, int64_t now) {
+void Hud::build(int fps, int input, NpuUse npu, int64_t now) {
     const Color green{64,153,109,255}, blue{63,155,195,255}, amber{245,161,78,255};
     const Color pink{199,152,165,255}, white{244,244,244,255};
     const float u = 1.5f/atlas_w, v = 1.5f/atlas_h;
@@ -122,15 +122,31 @@ void Hud::build(int fps, int input, int64_t now) {
     const char* flow = r.flow == Flow::charge ? "charging" : r.flow == Flow::draw ? "discharging" :
             r.flow == Flow::idle ? "idle" : "";
     text(137,89,flow,.72f,amber);
+    label(6,"NPU",green);
+    if (npu.state == NpuState::active) {
+        if (!npu_at || npu.pairs < last_npu) { npu_at = now; last_npu = npu.pairs; npu_rate = NAN; }
+        if (now - npu_at >= 1000000000) {
+            npu_rate = (npu.pairs - last_npu) * 1.e9 / (now - npu_at);
+            npu_at = now;
+            last_npu = npu.pairs;
+        }
+        value(104,6,npu_rate,"pairs/s",amber);
+        if (std::isfinite(r.hmx)) { text(158,109,"HMX",.60f,green); value(223,6,r.hmx,"%",amber); }
+        if (std::isfinite(r.hvx)) { text(248,109,"HVX",.60f,green); value(315,6,r.hvx,"%",amber); }
+    } else {
+        npu_at = 0;
+        text(74,107,npu.state == NpuState::off ? "Off" :
+             npu.state == NpuState::starting ? "Starting" : "GPU only",.72f,amber);
+    }
     double ms = average(now);
-    label(6,"GLES2",pink); value(101,6,double(fps),"FPS",white);
-    value(172,6,ms,"ms",white,1);
-    text(216,108,"IN",.65f,pink);
-    value(285,6,input > 0 ? double(input) : NAN,"FPS",white);
-    text(4,127,"Frametime",.53f,pink);
+    label(7,"GLES2",pink); value(101,7,double(fps),"FPS",white);
+    value(172,7,ms,"ms",white,1);
+    text(216,126,"IN",.65f,pink);
+    value(285,7,input > 0 ? double(input) : NAN,"FPS",white);
+    text(4,145,"Frametime",.53f,pink);
     char tag[32] = "-- ms";
     if (std::isfinite(ms)) std::snprintf(tag,sizeof(tag),"%.1f ms",ms);
-    text(width - 4 - extent(tag, .53f), 136, tag, .53f, pink);
+    text(width - 4 - extent(tag, .53f), 154, tag, .53f, pink);
     float prev_x = 0, prev_y = 0;
     for (int i = 0; i < count; ++i) {
         int slot = (next + samples - count + i) % samples;
@@ -155,9 +171,9 @@ Hud::Box Hud::bounds(int w, int h, int pct) {
             std::max(1, int(std::lround(width*scale))), std::max(1, int(std::lround(height*scale)))};
 }
 
-void Hud::draw(int w, int h, int pct, int fps, int input, int64_t now) {
+void Hud::draw(int w, int h, int pct, int fps, int input, NpuUse npu, int64_t now) {
     if (!baked || now - baked >= 100000000) {
-        build(fps, input, now);
+        build(fps, input, npu, now);
         baked = now;
     }
     Box box = bounds(w, h, pct);

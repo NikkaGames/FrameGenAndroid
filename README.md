@@ -22,7 +22,9 @@ FrameGenAndroid adds GPU frame interpolation to games on rooted Android phones. 
 
 **Native** is the default capture resolution and keeps the active display dimensions. **960 px** and **1280 px** cap the capture's long edge to reduce GPU work. **Adaptive** selects one of those caps for the output rate. The launcher remembers the target app, output rate, resolution and HUD scale. On Android 14 and later, leaving the selected app pauses generation and returning resumes it.
 
-The scalable HUD shows output FPS, detected input FPS (`IN`), frame time and available hardware sensors. `BATT` reports power at the battery with its charging or discharging state. It uses reported pack power or calculates watts from gauge voltage and current. Memory and regulator temperatures have separate rows.
+**NPU acceleration** is enabled by default. The launcher checks the motion model on the accelerator, displays its hardware and reported driver or delegate version, and disables the switch when the check fails. Changes apply to the running renderer and are saved for later sessions.
+
+The scalable HUD shows output FPS, detected input FPS (`IN`), frame time and available hardware sensors. The NPU row shows how many frame pairs per second used accelerator results. On Qualcomm devices with accessible sysmon counters, `HMX` and `HVX` show device-wide matrix and vector engine utilization. `BATT` reports power at the battery with its charging or discharging state. It uses reported pack power or calculates watts from gauge voltage and current. Memory and regulator temperatures have separate rows.
 
 ## Renderer
 

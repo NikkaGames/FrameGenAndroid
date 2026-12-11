@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Rect;
@@ -27,13 +28,14 @@ import android.widget.FrameLayout;
 import android.widget.TextView;
 import java.util.TreeMap;
 
-public class GamePlay extends Activity implements SurfaceHolder.Callback, RootLink.Client {
+public class GamePlay extends Activity implements SurfaceHolder.Callback, RootLink.Client, SharedPreferences.OnSharedPreferenceChangeListener {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private int fps, srcW, srcH, edgeCap;
     private float hz;
     private String app;
     private long player;
     private boolean ending;
+    private SharedPreferences options;
     private SurfaceView view;
     private TextView status;
     private Player.Input texture;
@@ -71,6 +73,8 @@ public class GamePlay extends Activity implements SurfaceHolder.Callback, RootLi
 
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        options = getSharedPreferences("options", MODE_PRIVATE);
+        options.registerOnSharedPreferenceChangeListener(this);
         fps = getIntent().getIntExtra("fps", 0);
         app = Target.name(getIntent().getStringExtra("app"));
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -155,7 +159,7 @@ public class GamePlay extends Activity implements SurfaceHolder.Callback, RootLi
             texture = new Player.Input();
             texture.setDefaultBufferSize(srcW, srcH);
             feed = new Surface(texture);
-            player = Player.open(getAssets(), texture, holder.getSurface(), srcW, srcH, fps, hz);
+            player = Player.start(getAssets(), texture, holder.getSurface(), srcW, srcH, fps, hz, options.getBoolean("npu", true));
             if (fps == 0) texture.watch(player);
             Player.overlay(player, getSharedPreferences("options", MODE_PRIVATE).getInt("overlay", MainActivity.HUD_SIZE));
             int dpi = Math.max(1, Math.round(getResources().getDisplayMetrics().densityDpi * scale));
@@ -256,6 +260,15 @@ public class GamePlay extends Activity implements SurfaceHolder.Callback, RootLi
     public void surfaceDestroyed(SurfaceHolder holder) {
         if (!ending) finish();
         release();
+    }
+
+    public void onSharedPreferenceChanged(SharedPreferences prefs, String key) {
+        if ("npu".equals(key) && player != 0) Player.npu(player, prefs.getBoolean(key, true));
+    }
+
+    @Override protected void onDestroy() {
+        options.unregisterOnSharedPreferenceChangeListener(this);
+        super.onDestroy();
     }
 
     protected void onStop() {

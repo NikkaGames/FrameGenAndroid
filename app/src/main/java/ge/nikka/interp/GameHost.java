@@ -31,6 +31,7 @@ import java.util.function.Consumer;
 public final class GameHost {
     private static volatile boolean closed;
     private static volatile int scale;
+    private static volatile boolean npu = true;
 
     private static Object service(String name, String api) throws Exception {
         Object binder = Class.forName("android.os.ServiceManager").getMethod("getService", String.class)
@@ -108,7 +109,7 @@ public final class GameHost {
         Method crop;
         long player;
         int w, h, hudSize = -1;
-        boolean shown, covered;
+        boolean shown, covered, npuOn;
 
         void open(Display panel, DisplayManager dm, Object window, AssetManager assets, Point size,
                   int edge, int fps, float hz) throws Exception {
@@ -162,12 +163,18 @@ public final class GameHost {
             resize.invoke(tx, layer, size.x / (float)w, size.y / (float)h);
             tx.setLayer(layer, Integer.MAX_VALUE - 1).apply();
             surface = Surface.class.getConstructor(sc).newInstance(layer);
-            player = Player.open(assets, texture, surface, w, h, fps, hz);
+            npuOn = npu;
+            player = Player.start(assets, texture, surface, w, h, fps, hz, npuOn);
             if (fps == 0) texture.watch(player);
             Log.i("InterpHost", "Game on display " + id + ", capture " + w + "x" + h);
         }
 
         void update(boolean shade) throws Exception {
+            boolean on = npu;
+            if (on != npuOn) {
+                Player.npu(player, on);
+                npuOn = on;
+            }
             String issue = Player.issue(player);
             if (issue != null) throw new IOException(issue);
             int pct = scale;
@@ -305,10 +312,12 @@ public final class GameHost {
                 try {
                     DataInputStream in = new DataInputStream(System.in);
                     while (true) {
-                        if (in.readInt() != 1) throw new IOException("Invalid overlay setting");
+                        int size = in.readInt();
+                        if (size != 1 && size != 2) throw new IOException("Invalid render settings");
                         int pct = in.readUnsignedByte();
                         if (pct > 200) throw new IOException("Invalid overlay scale");
                         scale = pct;
+                        if (size == 2) npu = in.readBoolean();
                     }
                 }
                 catch (EOFException end) { Log.d("InterpHost", "Session closed"); }
@@ -395,6 +404,7 @@ public final class GameHost {
     private static void session(Context ctx, String[] args) {
         try {
             scale = Integer.parseInt(args[6]);
+            npu = args.length < 9 || Boolean.parseBoolean(args[8]);
             if (scale < 0 || scale > 200) throw new IOException("Invalid overlay scale");
             run(ctx, Integer.parseInt(args[0]), Integer.parseInt(args[1]), Integer.parseInt(args[2]),
                     Integer.parseInt(args[3]), Integer.parseInt(args[4]), Boolean.parseBoolean(args[5]),

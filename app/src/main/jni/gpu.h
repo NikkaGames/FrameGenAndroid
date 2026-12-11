@@ -8,12 +8,15 @@
 
 GLuint load_gl(AAssetManager* assets, const char* vertex, const char* frag);
 class Hints;
+struct NpuUse;
 
 class Gpu {
 public:
-    Gpu(AAssetManager* assets, ASurfaceTexture* source, int width, int height, int fps = 60);
+    Gpu(AAssetManager* assets, ASurfaceTexture* source, int width, int height, int fps = 60, bool npu = true);
     ~Gpu();
     void reset();
+    void set_npu(AAssetManager* assets, bool enabled);
+    NpuUse npu_use() const;
     int64_t latch();
     void copy_to(int slot, bool blend = true);
     void probe(int64_t frame, bool near = false, bool grid = false, bool wide = true, bool slow = false);
@@ -31,6 +34,7 @@ private:
     struct Pins;
     std::unique_ptr<Pins> pins;
     std::unique_ptr<Hints> hints;
+    bool npu_on = false;
     GLuint hinted = 0;
     GLint hint_at = -1;
     struct Query;

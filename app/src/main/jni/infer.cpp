@@ -3,7 +3,10 @@
 #include <android/log.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
 #include <dlfcn.h>
+#include <link.h>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -27,6 +30,7 @@ void check(int status) {
 }
 
 struct Engine {
+    std::string name, version;
     virtual ~Engine() = default;
     virtual void run(const Input& a, const Shifts& b, Costs& out) = 0;
 };
@@ -81,7 +85,15 @@ struct Android : Engine {
         for (const auto* chip : chips) {
             if (!compile(graph, &chip, 1, &plan)) {
                 ANeuralNetworksCompilation_setPreference(plan, ANEURALNETWORKS_PREFER_FAST_SINGLE_ANSWER);
-                if (!ANeuralNetworksCompilation_finish(plan)) return;
+                if (!ANeuralNetworksCompilation_finish(plan)) {
+                    using Info = int (*)(const Device*, const char**);
+                    auto get_name = reinterpret_cast<Info>(dlsym(RTLD_DEFAULT, "ANeuralNetworksDevice_getName"));
+                    auto get_ver = reinterpret_cast<Info>(dlsym(RTLD_DEFAULT, "ANeuralNetworksDevice_getVersion"));
+                    const char* text = nullptr;
+                    name = get_name && !get_name(chip, &text) && text ? text : "NNAPI accelerator";
+                    if (get_ver && !get_ver(chip, &text) && text) version = std::string("Driver ") + text;
+                    return;
+                }
                 ANeuralNetworksCompilation_free(plan);
                 plan = nullptr;
             }
@@ -192,6 +204,24 @@ struct Qnn : Engine {
         write = symbol<decltype(write)>(rt, "TfLiteTensorCopyFromBuffer");
         read = symbol<decltype(read)>(rt, "TfLiteTensorCopyToBuffer");
         invoke = symbol<decltype(invoke)>(rt, "TfLiteInterpreterInvoke");
+        name = "Qualcomm Hexagon";
+        dl_iterate_phdr([](dl_phdr_info* info, size_t, void* label) {
+            if (!info->dlpi_name) return 0;
+            const char* base = std::strrchr(info->dlpi_name, '/');
+            const char* file = base ? base + 1 : info->dlpi_name;
+            unsigned arch = 0;
+            int end = 0;
+            if (std::sscanf(file, "libQnnHtpV%uStub.so%n", &arch, &end) != 1 || !end || file[end]) return 0;
+            *static_cast<std::string*>(label) += " V" + std::to_string(arch);
+            return 1;
+        }, &name);
+        struct Version { uint32_t major, minor, patch; };
+        auto get_ver = reinterpret_cast<Version (*)()>(dlsym(plugin, "TfLiteQnnDelegateGetApiVersion"));
+        if (get_ver) {
+            const auto v = get_ver();
+            version = "QNN delegate " + std::to_string(v.major) + "." +
+                      std::to_string(v.minor) + "." + std::to_string(v.patch);
+        }
     }
 
     void run(const Input& a, const Shifts& b, Costs& out) override {
@@ -241,12 +271,24 @@ void verify(Engine& engine) {
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
+    bool probe = argc == 2 && !std::strcmp(argv[1], "--probe");
     constexpr int fd = 3;
-    uint32_t size = 0;
-    if (!match::read_all(fd, &size, sizeof(size)) || !size || size > 65536) return 1;
-    std::vector<char> model(size);
-    if (!match::read_all(fd, model.data(), size)) return 1;
+    std::vector<char> model;
+    FILE* report = nullptr;
+    if (probe) {
+        report = fdopen(dup(STDOUT_FILENO), "w");
+        if (!report || dup2(STDERR_FILENO, STDOUT_FILENO) < 0) return 1;
+        model.resize(65536);
+        size_t size = std::fread(model.data(), 1, model.size(), stdin);
+        if (!size || !std::feof(stdin)) return 1;
+        model.resize(size);
+    } else {
+        uint32_t size = 0;
+        if (!match::read_all(fd, &size, sizeof(size)) || !size || size > 65536) return 1;
+        model.resize(size);
+        if (!match::read_all(fd, model.data(), size)) return 1;
+    }
     try {
         std::unique_ptr<Engine> chip;
         const char* backend = "NNAPI";
@@ -262,6 +304,13 @@ int main() {
             chip = std::move(qnn);
             backend = "Qualcomm HTP (3 operations delegated)";
         }
+        if (probe) {
+            for (auto* field : {&chip->name, &chip->version})
+                for (char& c : *field) if (static_cast<unsigned char>(c) < 32) c = ' ';
+            std::fprintf(report, "FG_NPU\t%s\t%s\n", chip->name.c_str(), chip->version.c_str());
+            std::fclose(report);
+            return 0;
+        }
         __android_log_print(ANDROID_LOG_INFO, "InterpNpu", "Motion search on %s", backend);
         const char ready = 1;
         if (!match::send_all(fd, &ready, 1)) return 0;
@@ -273,6 +322,10 @@ int main() {
         }
     } catch (const std::runtime_error& e) {
         __android_log_print(ANDROID_LOG_DEBUG, "InterpNpu", "%s", e.what());
+        if (probe) {
+            std::fputs("FG_NPU_UNAVAILABLE\n", report);
+            std::fclose(report);
+        }
         return 1;
     }
     return 0;
