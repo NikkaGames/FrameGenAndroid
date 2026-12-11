@@ -13,9 +13,11 @@ float contrast(sampler2D tex, vec2 p, vec3 color) {
 }
 
 float support(sampler2D src, sampler2D dst, vec2 v, vec2 pan, float dir) {
+    float travel = length(v - pan);
+    if (travel <= 1.5) return 0.0;
     vec2 at = uv + dir * v * pixel, back = uv + dir * pan * pixel;
     vec3 a = texture2D(src, uv).rgb, b = texture2D(dst, back).rgb;
-    float moving = smoothstep(1.5, 8.0, length(v - pan)) * smoothstep(0.010, 0.065, diff(a, b));
+    float moving = smoothstep(1.5, 8.0, travel) * smoothstep(0.010, 0.065, diff(a, b));
     if (moving < 0.025) return 0.0;
     // At a moving outline the other frame can reveal pavement where this frame contains a shoe.
     float sharp = contrast(src, uv, a), exposed = contrast(dst, back, b);

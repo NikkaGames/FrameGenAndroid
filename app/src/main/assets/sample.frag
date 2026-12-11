@@ -19,11 +19,12 @@ void main() {
     // The committed field describes the pair midpoint. Follow it to the requested display time.
     vec2 mid = uv + (0.5 - phase) * move_uv(texture2D(guide, uv));
     vec4 cell = texture2D(guide, mid);
+    // Both guide reads use the midpoint and can run before the warped colors arrive.
+    vec4 nearby = texture2D(guide, (floor(mid / guide_px) + 0.5) * guide_px);
     vec2 v = move_uv(cell), p = uv - phase * v, q = p + v;
     mediump vec3 a = texture2D(older, p).rgb, b = texture2D(newer, q).rgb;
     float err = dot(abs(a - b), luma);
     if (err > 0.047) {
-        vec4 nearby = texture2D(guide, (floor(mid / guide_px) + 0.5) * guide_px);
         vec2 shift = move_uv(nearby), start = uv - phase * shift, end = start + shift;
         if (any(greaterThan(abs(v - shift) / pixel, vec2(1.0))) &&
             all(greaterThanEqual(min(start, end), 0.5 * texel)) &&
