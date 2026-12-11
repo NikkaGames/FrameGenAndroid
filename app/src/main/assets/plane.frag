@@ -137,9 +137,11 @@ void main() {
 #else
         vec2 anchor = seed;
 #endif
-        for (int y = -1; y <= 1; ++y)
-            for (int x = -1; x <= 1; ++x)
-                check(anchor + 6.0 * vec2(float(x), float(y)), seed, best, err);
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                if (x != 0 || y != 0) check(anchor + 6.0 * vec2(float(x), float(y)), seed, best, err);
+            }
+        }
         float step = 3.0;
         for (int i = 0; i < 3; ++i) {
             vec2 base = best;

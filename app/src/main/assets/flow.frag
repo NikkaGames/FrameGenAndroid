@@ -41,9 +41,14 @@ void fine(vec2 shift, inout vec2 best, inout float score) {
     }
 }
 
-void neighbor(vec2 pos, vec2 seed, inout vec2 best, inout float score) {
-    vec2 cand = unpackVec(floor(texture2D(coarse, pos).rg * 255.0 + 0.5) - 128.0);
+vec2 region(vec2 pos) {
+    return unpackVec(floor(texture2D(coarse, pos).rg * 255.0 + 0.5) - 128.0);
+}
+
+vec2 neighbor(vec2 pos, vec2 seed, inout vec2 best, inout float score) {
+    vec2 cand = region(pos);
     if (any(notEqual(cand, seed)) && any(notEqual(cand, best))) fine(cand, best, score);
+    return cand;
 }
 
 void writeVec(vec2 shift) {
@@ -61,7 +66,7 @@ void main() {
         writeVec(camera);
         return;
     }
-    vec2 seed = unpackVec(floor(texture2D(coarse, uv).rg * 255.0 + 0.5) - 128.0);
+    vec2 seed = region(uv);
     if (score <= 0.005 && any(notEqual(seed, vec2(0.0))) && fineCost(seed) < 0.007) {
         writeVec(seed);
         return;
@@ -69,12 +74,13 @@ void main() {
     if (score > 0.005) {
         float seedCost = fineCost(seed);
         vec2 pick = seed, pos = uv - 0.5 * seed * pixel;
+        vec4 row_a = seed.xyxy, row_b = seed.xyxy;
         if (seedCost > 0.005) {
-            neighbor(pos, seed, pick, seedCost);
+            row_a.xy = neighbor(pos, seed, pick, seedCost);
             vec2 stepDir = sign(fract(pos / cell) - 0.5) * cell;
-            neighbor(pos + vec2(stepDir.x, 0.0), seed, pick, seedCost);
-            neighbor(pos + vec2(0.0, stepDir.y), seed, pick, seedCost);
-            neighbor(pos + stepDir, seed, pick, seedCost);
+            row_a.zw = neighbor(pos + vec2(stepDir.x, 0.0), seed, pick, seedCost);
+            row_b.xy = neighbor(pos + vec2(0.0, stepDir.y), seed, pick, seedCost);
+            row_b.zw = neighbor(pos + stepDir, seed, pick, seedCost);
         }
         if (seedCost < 0.005 && seedCost < score) {
             writeVec(pick);
@@ -108,10 +114,17 @@ void main() {
         if (score > 0.002) {
             if (seedCost < score) { best = pick; score = seedCost; }
             if (score > 0.002) {
-                // A neighbouring tile may see the same surface around an occluder.
+                // The score already includes zero, the seed and the first four sampled vectors.
+                // Compare returned vectors because clamping can map several tiles to the same one.
+                vec2 last = vec2(0.0);
                 for (int y = -1; y <= 1; ++y) {
                     for (int x = -1; x <= 1; ++x) {
-                        neighbor(pos + vec2(float(x), float(y)) * cell, seed, best, score);
+                        vec2 cand = region(pos + vec2(float(x), float(y)) * cell);
+                        bool repeat = all(equal(cand, last)) || all(equal(cand, seed)) || all(equal(cand, best)) ||
+                                      all(equal(cand, vec2(0.0))) || all(equal(cand, row_a.xy)) ||
+                                      all(equal(cand, row_a.zw)) || all(equal(cand, row_b.xy)) || all(equal(cand, row_b.zw));
+                        if (!repeat) fine(cand, best, score);
+                        last = cand;
                     }
                 }
             }
