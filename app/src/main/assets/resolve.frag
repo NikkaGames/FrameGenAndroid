@@ -81,20 +81,43 @@ void main() {
     gl_FragColor = vec4(pin ? mix(ra, rb, phase) : mix(a, b, w), 1.0);
 }
 #else
-void main() {
-#ifdef EDGE_MASK
-    float tag = edge_tag();
+#ifdef PACK_GUIDE
+uniform sampler2D footprint;
 #endif
+
+mediump vec3 surface(out float model) {
     vec2 cell = uv / guide_px - 0.5;
     vec2 at = (floor(cell) + 0.5) * guide_px, f = fract(cell);
+    vec4 weights = vec4(1.0 - f.x, f.x, 1.0 - f.x, f.x) * vec4(1.0 - f.y, 1.0 - f.y, f.y, f.y);
+#ifdef PACK_GUIDE
+    // At the footprint center each tap contributes a quarter. All ordinary codes lie in [32, 224].
+    vec4 group = texture2D(footprint, at + 0.5 * guide_px);
+    if (group.a < 0.01 || group.a > 0.99) {
+        model = fixed_id;
+        float code = group.a < 0.01 ? 0.0 : floor(31.0 * phase + 0.5);
+        mediump vec3 field = group.rgb;
+        mediump vec3 a = texture2D(older, uv).rgb, b = texture2D(newer, uv).rgb;
+        mediump vec3 rgb = mix(a, b, mod(code, 32.0) / 31.0) + (255.0 * field - 128.0) / 127.0;
+        return rgb;
+    }
+#endif
     vec4 a0 = texture2D(guide, at), a1 = texture2D(guide, at + vec2(guide_px.x, 0.0));
     vec4 b0 = texture2D(guide, at + vec2(0.0, guide_px.y)), b1 = texture2D(guide, at + guide_px);
     vec4 nearest = f.y < 0.5 ? (f.x < 0.5 ? a0 : a1) : (f.x < 0.5 ? b0 : b1);
-    float code = floor(255.0 * nearest.a + 0.5), model = floor(code / 32.0);
+    float code = floor(255.0 * nearest.a + 0.5);
+    vec4 alpha = vec4(a0.a, a1.a, b0.a, b1.a);
+#ifdef PACK_GUIDE
+    bool literal = code == 224.0;
+    vec4 mask = step(vec4(0.84), alpha) - step(vec4(0.94), alpha);
+    if (code == 255.0) code = floor(31.0 * phase + 0.5);
+    else if (literal) code = 255.0;
+    else code = max(0.0, code - 32.0);
+#else
     bool literal = code == 255.0;
+    vec4 mask = step(vec4(0.99), alpha);
+#endif
+    model = floor(code / 32.0);
     // Keep absolute colours out of the residual filter at disocclusion boundaries.
-    vec4 weights = vec4(1.0 - f.x, f.x, 1.0 - f.x, f.x) * vec4(1.0 - f.y, 1.0 - f.y, f.y, f.y);
-    vec4 mask = step(vec4(0.99), vec4(a0.a, a1.a, b0.a, b1.a));
     weights *= literal ? mask : 1.0 - mask;
     weights /= dot(weights, vec4(1.0));
     mediump vec3 field = a0.rgb * weights.x + a1.rgb * weights.y + b0.rgb * weights.z + b1.rgb * weights.w;
@@ -105,6 +128,15 @@ void main() {
         mediump vec3 a = texture2D(older, pair.xy).rgb, b = texture2D(newer, pair.zw).rgb;
         rgb = mix(a, b, w) + (255.0 * field - 128.0) / 127.0;
     }
+    return rgb;
+}
+
+void main() {
+#ifdef EDGE_MASK
+    float tag = edge_tag();
+#endif
+    float model;
+    mediump vec3 rgb = surface(model);
 #ifdef EDGE_MASK
     if (tag != 3.0) {
         bool pin = tag == 2.0 || (tag == 1.0 && model != front_id);

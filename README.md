@@ -40,6 +40,8 @@ FrameGenAndroid automatically uses a hardware NPU for regional motion search whe
 
 At low input rates, compatible OpenGL ES 3 GPUs can reuse stationary-edge decisions across outputs when the display and capture dimensions match and the output rate is at least three times the input rate. Pixels near a decision threshold use the original edge calculation.
 
+For large captures with a mostly stationary background, the renderer can mark motion-guide cells that use the same fixed-position blend. One filtered lookup identifies matching neighbors. The renderer switches guide formats between frame pairs as the scene changes.
+
 ## Build
 
 The project uses the AIDE layout, Android Gradle Plugin 3.5.0, Java 7 source compatibility, and `ndk-build` for the ARM64 library. Open the project in AIDE or run the Termux build from the repository root.

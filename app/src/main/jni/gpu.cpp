@@ -216,6 +216,56 @@ struct Gpu::Pins {
     }
 };
 
+struct Gpu::Flat {
+    GLuint check = 0, query = 0, sampler = 0, shade = 0, pass = 0, cached = 0;
+    uint64_t next = 0;
+    bool active = false, pending = false;
+
+    ~Flat() {
+        for (GLuint id : {check, shade, pass, cached}) if (id) glDeleteProgram(id);
+        glDeleteQueries(1, &query);
+        glDeleteSamplers(1, &sampler);
+    }
+
+    void select(Gpu& gpu, bool use) {
+        if (active == use) return;
+        active = use;
+        std::swap(shade, gpu.show);
+        std::swap(pass, gpu.resolve);
+        gpu.blend_at = glGetUniformLocation(gpu.show, "phase");
+        gpu.guide_on = glGetUniformLocation(gpu.show, "guide_out");
+        gpu.use_mask = glGetUniformLocation(gpu.show, "has_mask");
+        gpu.view_at = glGetUniformLocation(gpu.show, "map_pass");
+        gpu.fine_at = glGetUniformLocation(gpu.resolve, "phase");
+        if (gpu.pins) {
+            std::swap(cached, gpu.pins->pass);
+            gpu.pins->phase = glGetUniformLocation(gpu.pins->pass, "phase");
+        }
+    }
+
+    void observe(Gpu& gpu, int a, int b) {
+        if (pending) {
+            GLuint ready = 0;
+            glGetQueryObjectuiv(query, GL_QUERY_RESULT_AVAILABLE, &ready);
+            if (!ready) return;
+            GLuint result = 0;
+            glGetQueryObjectuiv(query, GL_QUERY_RESULT, &result);
+            select(gpu, result != 0);
+            pending = false;
+        }
+        if (gpu.serial[b] < next) return;
+        next = gpu.serial[b] + 4;
+        gpu.bind_pair(small0 + a, small0 + b);
+        glBindFramebuffer(GL_FRAMEBUFFER, gpu.fbo[rough]);
+        glViewport(0, 0, 1, 1);
+        glUseProgram(check);
+        glBeginQuery(GL_ANY_SAMPLES_PASSED, query);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        glEndQuery(GL_ANY_SAMPLES_PASSED);
+        pending = true;
+    }
+};
+
 struct Gpu::Query {
     PFNGLGENQUERIESEXTPROC gen = nullptr;
     PFNGLDELETEQUERIESEXTPROC del = nullptr;
@@ -363,7 +413,8 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
     if (ver) std::sscanf(ver, "OpenGL ES %d.%d", &major, &minor);
     GLuint guide_vs = pair_map ? shader(GL_VERTEX_SHADER, range + read_src(assets, "guide.vert")) : vert;
     const std::string view_def = pair_map ? "#define PAIR_VIEW\n" : "";
-    show = program(guide_vs, view_def + warp + motion_src("show.frag"));
+    const std::string shade = view_def + warp + motion_src("show.frag");
+    show = program(guide_vs, shade);
     auto bind_out = [&](GLuint pass, bool pan) {
         glUseProgram(pass);
         glUniform1i(glGetUniformLocation(pass, "older"), 0);
@@ -529,24 +580,23 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
     glUseProgram(reduce);
     glUniform1i(glGetUniformLocation(reduce, "source"), 0);
     glUniform2f(glGetUniformLocation(reduce, "delta"), 1.f / patch_w, 1.f / patch_h);
-    for (GLuint prog : {camera[0], camera[1], plane, search, flow, refine, edge, show}) {
+    for (GLuint prog : {camera[0], camera[1], plane, search, flow, refine, edge}) {
         glUseProgram(prog);
         glUniform1i(glGetUniformLocation(prog, "older"), 0);
         glUniform1i(glGetUniformLocation(prog, "newer"), 1);
         glUniform2f(glGetUniformLocation(prog, "pixel"), dx, dy);
     }
-    glUniform1i(glGetUniformLocation(show, "flow"), 2);
-    glUniform1i(glGetUniformLocation(show, "front"), 3);
-    glUniform2f(glGetUniformLocation(show, "texel"), 1.f / w, 1.f / h);
+    auto bind_map = [&](GLuint prog) {
+        glUseProgram(prog);
+        const char* inputs[] = {"older", "newer", "flow", "front", "mixture", "region", "camera", "pose"};
+        for (int i = 0; i < 8; ++i) glUniform1i(glGetUniformLocation(prog, inputs[i]), i);
+        glUniform2f(glGetUniformLocation(prog, "pixel"), dx, dy);
+        glUniform2f(glGetUniformLocation(prog, "texel"), 1.f / w, 1.f / h);
+        glUniform2f(glGetUniformLocation(prog, "grid"), patch_w, patch_h);
+    };
+    bind_map(show);
     guide_on = glGetUniformLocation(show, "guide_out");
-    if (expose) {
-        glUniform1i(glGetUniformLocation(show, "pose"), 7);
-        use_mask = glGetUniformLocation(show, "has_mask");
-        glUniform1i(glGetUniformLocation(show, "mixture"), 4);
-        glUniform1i(glGetUniformLocation(show, "region"), 5);
-        glUniform1i(glGetUniformLocation(show, "camera"), 6);
-    }
-    glUniform2f(glGetUniformLocation(show, "grid"), patch_w, patch_h);
+    use_mask = glGetUniformLocation(show, "has_mask");
     glUseProgram(edge);
     glUniform1i(glGetUniformLocation(edge, "field"), 2);
     glUniform1i(glGetUniformLocation(edge, sides ? "paths" : "pan"), 3);
@@ -687,6 +737,40 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
         }
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
     }
+    if (pair_map && major >= 3) {
+        flat.reset(new Flat);
+        try {
+            flat->check = program(vert, read_src(assets, "quiet.frag"));
+            glUseProgram(flat->check);
+            glUniform1i(glGetUniformLocation(flat->check, "newer"), 1);
+            glGenQueries(1, &flat->query);
+            glGenSamplers(1, &flat->sampler);
+            glSamplerParameteri(flat->sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glSamplerParameteri(flat->sampler, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glSamplerParameteri(flat->sampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glSamplerParameteri(flat->sampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            const std::string packed = "#define PACK_GUIDE\n";
+            flat->shade = program(guide_vs, packed + shade);
+            bind_map(flat->shade);
+            auto open_out = [&](const std::string& defs) {
+                GLuint prog = program(guide_vs, defs + packed + display);
+                bind_out(prog, false);
+                glUniform1i(glGetUniformLocation(prog, "footprint"), 9);
+                return prog;
+            };
+            flat->pass = open_out("");
+            if (pins) flat->cached = open_out("#define EDGE_MASK\n");
+            glActiveTexture(GL_TEXTURE9);
+            glBindTexture(GL_TEXTURE_2D, tex[guide]);
+            glBindSampler(9, flat->sampler);
+            glActiveTexture(GL_TEXTURE0);
+            if (glGetError() != GL_NO_ERROR || !flat->query || !flat->sampler)
+                throw std::runtime_error("Cannot bind filtered guide");
+        } catch (const std::runtime_error& e) {
+            std::fprintf(stderr, "Filtered guide unavailable: %s\n", e.what());
+            flat.reset();
+        }
+    }
     try {
         hinted = program(vert, "#define USE_HINT\n" + motion_src("search.frag"));
         bind_row(hinted);
@@ -731,6 +815,11 @@ Gpu::~Gpu() {
 
 void Gpu::reset() {
     if (hints) hints->reset();
+    if (flat) {
+        flat->select(*this, false);
+        flat->pending = false;
+        flat->next = 0;
+    }
     // Timing starts a new sequence of slot IDs after a source-rate change.
     std::fill_n(query->serial, Query::count, int64_t(-1));
     query->pending = 0;
@@ -1245,6 +1334,8 @@ void Gpu::draw(int older, int newer, float phase, int out_w, int out_h, bool reu
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         return;
     }
+    // Switch encodings only before this pair writes its first guide.
+    if (flat && guided && !mid_ok) flat->observe(*this, older, newer);
     auto compose = [&](float at, int pass) {
         if (curve) {
             glBindFramebuffer(GL_FRAMEBUFFER, fbo[arc_map]);

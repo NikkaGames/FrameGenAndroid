@@ -391,6 +391,12 @@ struct Fit {
     float model, weight, cost;
 };
 
+#ifdef PACK_GUIDE
+vec4 fixed_tag(float weight) {
+    return vec4(vec3(128.0 / 255.0), weight == 0.0 ? 0.0 : 1.0);
+}
+#endif
+
 void fit_rgb(vec3 target, vec3 a, vec3 b, vec2 move, float model, float steps, inout Fit fit) {
     vec3 delta = b - a;
     float w = clamp(dot(target - a, delta) / max(0.0001, dot(delta, delta)), 0.0, 1.0);
@@ -444,8 +450,20 @@ vec4 encode_rgb(vec4 base, vec3 raw_a, vec3 raw_b) {
                     dot(mod(bits, 16.0), vec2(16.0, 1.0))) / 255.0;
     }
 #endif
-    if (fit.cost > 0.032) return vec4(base.rgb, 1.0);
-    return vec4((128.0 + 127.0 * fit.gap) / 255.0, (32.0 * fit.model + floor(31.0 * fit.weight + 0.5)) / 255.0);
+#ifdef PACK_GUIDE
+    const float literal = 224.0 / 255.0;
+#else
+    const float literal = 1.0;
+#endif
+    if (fit.cost > 0.032) return vec4(base.rgb, literal);
+    code = 32.0 * fit.model + floor(31.0 * fit.weight + 0.5);
+#ifdef PACK_GUIDE
+    // Both endpoint tags have a neutral RGBA8 residual. Leave a margin at the rounding boundary.
+    if ((code == 0.0 || code == floor(31.0 * phase + 0.5)) && all(lessThan(abs(127.0 * fit.gap), vec3(0.45))))
+        return fixed_tag(code);
+    code += 32.0;
+#endif
+    return vec4((128.0 + 127.0 * fit.gap) / 255.0, code / 255.0);
 }
 #endif
 
@@ -469,7 +487,11 @@ void main() {
                 return;
             }
 #endif
+#ifdef PACK_GUIDE
+            gl_FragColor = fixed_tag(fixed_w);
+#else
             gl_FragColor = vec4(vec3(128.0), fixed_w) / 255.0;
+#endif
             return;
         }
     }
