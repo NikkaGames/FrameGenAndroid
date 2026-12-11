@@ -533,7 +533,9 @@ private:
             media = now;
             return now;
         }
-        media += gap;
+        // A late first latch can leave playback behind the oldest retained pose.
+        // Allow one frame of delivery jitter while the source clock settles.
+        media = std::min(media + gap, now + input);
         const int64_t prev = pts[last % slots];
         const int64_t skew = media - (prev + input);
         if (aligned && gap <= 2 * unit + unit / 5 && std::abs(skew) <= 2 * input)
