@@ -216,26 +216,72 @@ struct Gpu::Pins {
     }
 };
 
+struct Gpu::Scene {
+    GLuint check = 0, query = 0;
+    uint64_t next = 0;
+    bool quiet = false, pending = false;
+
+    ~Scene() {
+        if (check) glDeleteProgram(check);
+        glDeleteQueries(1, &query);
+    }
+
+    void open(AAssetManager* assets, GLuint vert) {
+        check = program(vert, read_src(assets, "quiet.frag"));
+        glUseProgram(check);
+        glUniform1i(glGetUniformLocation(check, "newer"), 1);
+        glGenQueries(1, &query);
+        if (glGetError() != GL_NO_ERROR || !query) throw std::runtime_error("Cannot query scene motion");
+    }
+
+    void observe(Gpu& gpu, int a, int b, int stride) {
+        if (pending) {
+            GLuint ready = 0;
+            glGetQueryObjectuiv(query, GL_QUERY_RESULT_AVAILABLE, &ready);
+            if (!ready) return;
+            GLuint result = 0;
+            glGetQueryObjectuiv(query, GL_QUERY_RESULT, &result);
+            quiet = result != 0;
+            pending = false;
+        }
+        if (gpu.serial[b] < next) return;
+        next = gpu.serial[b] + stride;
+        gpu.bind_pair(small0 + a, small0 + b);
+        glBindFramebuffer(GL_FRAMEBUFFER, gpu.fbo[rough]);
+        glViewport(0, 0, 1, 1);
+        glUseProgram(check);
+        glBeginQuery(GL_ANY_SAMPLES_PASSED, query);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        glEndQuery(GL_ANY_SAMPLES_PASSED);
+        pending = true;
+    }
+};
+
 struct Gpu::Strokes {
-    GLuint save = 0, load = 0, grid = 0;
-    GLint save_at = -1, load_at = -1;
+    struct Pass {
+        GLuint save = 0, load = 0;
+        GLint save_at = -1, load_at = -1;
+
+        ~Pass() {
+            if (save) glDeleteProgram(save);
+            if (load) glDeleteProgram(load);
+        }
+
+        void open(AAssetManager* assets, const std::string& display) {
+            const std::string vert = "#version 310 es\n#define attribute in\n#define varying out\n" + read_src(assets, "quad.vert");
+            const std::string head = "#version 310 es\n#define varying in\n#define texture2D texture\nprecision highp int;\n"
+                                     "layout(location=0) out mediump vec4 out_rgb;\n#define gl_FragColor out_rgb\n";
+            save = shader_pair(vert, head + "#define SAVE_PIN\n" + display);
+            load = shader_pair(vert, head + "#define LOAD_PIN\n" + display);
+            save_at = glGetUniformLocation(save, "phase");
+            load_at = glGetUniformLocation(load, "phase");
+        }
+    } moving;
+    std::unique_ptr<Pass> still;
+    GLuint grid = 0;
     int first = -1, last = -1;
 
-    ~Strokes() {
-        if (save) glDeleteProgram(save);
-        if (load) glDeleteProgram(load);
-        glDeleteTextures(1, &grid);
-    }
-
-    void open(AAssetManager* assets, const std::string& display) {
-        const std::string vert = "#version 310 es\n#define attribute in\n#define varying out\n" + read_src(assets, "quad.vert");
-        const std::string head = "#version 310 es\n#define varying in\n#define texture2D texture\nprecision highp int;\n"
-                                 "layout(location=0) out mediump vec4 out_rgb;\n#define gl_FragColor out_rgb\n";
-        save = shader_pair(vert, head + "#define SAVE_PIN\n" + display);
-        load = shader_pair(vert, head + "#define LOAD_PIN\n" + display);
-        save_at = glGetUniformLocation(save, "phase");
-        load_at = glGetUniformLocation(load, "phase");
-    }
+    ~Strokes() { glDeleteTextures(1, &grid); }
 
     bool storage(int w, int h) {
         if (grid) return true;
@@ -246,19 +292,20 @@ struct Gpu::Strokes {
         return glGetError() == GL_NO_ERROR && grid;
     }
 
-    void select(int a, int b, float phase) {
+    void select(int a, int b, float phase, bool quiet) {
+        const Pass& pass = quiet && still ? *still : moving;
         if (first == a && last == b) {
             glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
             glActiveTexture(GL_TEXTURE5);
             glBindTexture(GL_TEXTURE_2D, grid);
-            glUseProgram(load);
-            glUniform1f(load_at, phase);
+            glUseProgram(pass.load);
+            glUniform1f(pass.load_at, phase);
         } else {
             // The preceding pair can still be sampling this texture when the next pair starts.
             glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
             glBindImageTexture(0, grid, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32UI);
-            glUseProgram(save);
-            glUniform1f(save_at, phase);
+            glUseProgram(pass.save);
+            glUniform1f(pass.save_at, phase);
             first = a;
             last = b;
         }
@@ -266,13 +313,11 @@ struct Gpu::Strokes {
 };
 
 struct Gpu::Flat {
-    GLuint check = 0, query = 0, sampler = 0, shade = 0, pass = 0, cached = 0;
-    uint64_t next = 0;
-    bool active = false, pending = false;
+    GLuint sampler = 0, shade = 0, pass = 0, cached = 0;
+    bool active = false;
 
     ~Flat() {
-        for (GLuint id : {check, shade, pass, cached}) if (id) glDeleteProgram(id);
-        glDeleteQueries(1, &query);
+        for (GLuint id : {shade, pass, cached}) if (id) glDeleteProgram(id);
         glDeleteSamplers(1, &sampler);
     }
 
@@ -290,28 +335,6 @@ struct Gpu::Flat {
             std::swap(cached, gpu.pins->pass);
             gpu.pins->phase = glGetUniformLocation(gpu.pins->pass, "phase");
         }
-    }
-
-    void observe(Gpu& gpu, int a, int b) {
-        if (pending) {
-            GLuint ready = 0;
-            glGetQueryObjectuiv(query, GL_QUERY_RESULT_AVAILABLE, &ready);
-            if (!ready) return;
-            GLuint result = 0;
-            glGetQueryObjectuiv(query, GL_QUERY_RESULT, &result);
-            select(gpu, result != 0);
-            pending = false;
-        }
-        if (gpu.serial[b] < next) return;
-        next = gpu.serial[b] + 4;
-        gpu.bind_pair(small0 + a, small0 + b);
-        glBindFramebuffer(GL_FRAMEBUFFER, gpu.fbo[rough]);
-        glViewport(0, 0, 1, 1);
-        glUseProgram(check);
-        glBeginQuery(GL_ANY_SAMPLES_PASSED, query);
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-        glEndQuery(GL_ANY_SAMPLES_PASSED);
-        pending = true;
     }
 };
 
@@ -788,6 +811,13 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
         }
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
     }
+    auto bind_pin = [&](Strokes::Pass& pass, const std::string& code) {
+        pass.open(assets, code);
+        bind_out(pass.save, false);
+        bind_out(pass.load, false);
+        glUniform1i(glGetUniformLocation(pass.load, "marks"), 5);
+        if (glGetError() != GL_NO_ERROR) throw std::runtime_error("Cannot bind stroke programs");
+    };
     if (!slow && native_map && (major > 3 || (major == 3 && minor >= 1)) &&
             ext && std::strstr(ext, "GL_OES_standard_derivatives")) {
         GLint images = 0;
@@ -795,24 +825,34 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
         if (images > 0) {
             strokes.reset(new Strokes);
             try {
-                strokes->open(assets, display);
-                bind_out(strokes->save, false);
-                bind_out(strokes->load, false);
-                glUniform1i(glGetUniformLocation(strokes->load, "marks"), 5);
-                if (glGetError() != GL_NO_ERROR) throw std::runtime_error("Cannot bind stroke programs");
+                bind_pin(strokes->moving, display);
             } catch (const std::runtime_error& e) {
                 std::fprintf(stderr, "Stroke cache unavailable: %s\n", e.what());
                 strokes.reset();
             }
         }
     }
-    if (pair_map && major >= 3) {
+    if ((pair_map && major >= 3) || strokes) {
+        scene_test.reset(new Scene);
+        try {
+            scene_test->open(assets, vert);
+        } catch (const std::runtime_error& e) {
+            std::fprintf(stderr, "Scene query unavailable: %s\n", e.what());
+            scene_test.reset();
+        }
+    }
+    if (scene_test && strokes) {
+        strokes->still.reset(new Strokes::Pass);
+        try {
+            bind_pin(*strokes->still, "#define STILL_MAP\n" + display);
+        } catch (const std::runtime_error& e) {
+            std::fprintf(stderr, "Stationary blend cache unavailable: %s\n", e.what());
+            strokes->still.reset();
+        }
+    }
+    if (scene_test && pair_map) {
         flat.reset(new Flat);
         try {
-            flat->check = program(vert, read_src(assets, "quiet.frag"));
-            glUseProgram(flat->check);
-            glUniform1i(glGetUniformLocation(flat->check, "newer"), 1);
-            glGenQueries(1, &flat->query);
             glGenSamplers(1, &flat->sampler);
             glSamplerParameteri(flat->sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glSamplerParameteri(flat->sampler, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -833,7 +873,7 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
             glBindTexture(GL_TEXTURE_2D, tex[guide]);
             glBindSampler(9, flat->sampler);
             glActiveTexture(GL_TEXTURE0);
-            if (glGetError() != GL_NO_ERROR || !flat->query || !flat->sampler)
+            if (glGetError() != GL_NO_ERROR || !flat->sampler)
                 throw std::runtime_error("Cannot bind filtered guide");
         } catch (const std::runtime_error& e) {
             std::fprintf(stderr, "Filtered guide unavailable: %s\n", e.what());
@@ -885,10 +925,10 @@ Gpu::~Gpu() {
 void Gpu::reset() {
     if (hints) hints->reset();
     if (strokes) strokes->first = -1;
-    if (flat) {
-        flat->select(*this, false);
-        flat->pending = false;
-        flat->next = 0;
+    if (flat) flat->select(*this, false);
+    if (scene_test) {
+        scene_test->pending = scene_test->quiet = false;
+        scene_test->next = 0;
     }
     // Timing starts a new sequence of slot IDs after a source-rate change.
     std::fill_n(query->serial, Query::count, int64_t(-1));
@@ -917,10 +957,8 @@ int64_t Gpu::latch() {
 
 void Gpu::copy_to(int slot, bool blend) {
     if (strokes && (slot == strokes->first || slot == strokes->last)) strokes->first = -1;
-    if (expose) {
-        serial[slot] = ++sequence;
-        stamps[slot] = stamp;
-    }
+    if (expose || strokes) serial[slot] = ++sequence;
+    if (expose) stamps[slot] = stamp;
     glActiveTexture(GL_TEXTURE0);
     glBindFramebuffer(GL_FRAMEBUFFER, fbo[slot]);
     glViewport(0, 0, width, height);
@@ -1407,7 +1445,14 @@ void Gpu::draw(int older, int newer, float phase, int out_w, int out_h, bool reu
         return;
     }
     // Switch encodings only before this pair writes its first guide.
-    if (flat && guided && !mid_ok) flat->observe(*this, older, newer);
+    if (flat && guided && !mid_ok) {
+        scene_test->observe(*this, older, newer, 4);
+        flat->select(*this, scene_test->quiet);
+    }
+    Strokes* marks = reuse && out_w == width && out_h == height ? strokes.get() : nullptr;
+    // A pair keeps the same mark encoding from its first cached draw until either input changes.
+    if (guided && marks && marks->still && (marks->first != older || marks->last != newer))
+        scene_test->observe(*this, older, newer, 3);
     auto compose = [&](float at, int pass) {
         if (curve) {
             glBindFramebuffer(GL_FRAMEBUFFER, fbo[arc_map]);
@@ -1480,12 +1525,11 @@ void Gpu::draw(int older, int newer, float phase, int out_w, int out_h, bool reu
         glBindTexture(GL_TEXTURE_2D, pins->grid);
     }
     screen();
-    Strokes* marks = reuse && out_w == width && out_h == height ? strokes.get() : nullptr;
     if (marks && !marks->storage(out_w, out_h)) {
         strokes.reset();
         marks = nullptr;
     }
-    if (marks) marks->select(older, newer, phase);
+    if (marks) marks->select(older, newer, phase, scene_test && scene_test->quiet);
     else {
         glUseProgram(cached ? pins->pass : resolve);
         glUniform1f(cached ? pins->phase : fine_at, phase);
