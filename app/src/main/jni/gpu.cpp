@@ -216,6 +216,48 @@ struct Gpu::Pins {
     }
 };
 
+struct Gpu::ZeroFlow {
+    GLuint classify = 0, shade = 0, mask = 0, target = 0;
+
+    ~ZeroFlow() {
+        if (classify) glDeleteProgram(classify);
+        if (shade) glDeleteProgram(shade);
+        glDeleteFramebuffers(1, &target);
+        glDeleteTextures(1, &mask);
+    }
+
+    void open(AAssetManager* assets, GLuint vert, const std::string& code, int w, int h) {
+        classify = shader_pair("#version 300 es\n#define attribute in\n#define varying out\n" +
+                               read_src(assets, "quad.vert"), read_src(assets, "zero.frag"));
+        glUseProgram(classify);
+        glUniform1i(glGetUniformLocation(classify, "flow"), 2);
+        shade = program(vert, "#define ZERO_FLOW\n" + code);
+        glGenTextures(1, &mask);
+        glActiveTexture(GL_TEXTURE3);
+        bind_tex(GL_TEXTURE_2D, mask, GL_NEAREST);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_R8, w, h);
+        glGenFramebuffers(1, &target);
+        glBindFramebuffer(GL_FRAMEBUFFER, target);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, mask, 0);
+        GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        if (glGetError() != GL_NO_ERROR || !target || status != GL_FRAMEBUFFER_COMPLETE)
+            throw std::runtime_error("Cannot allocate zero-motion mask");
+    }
+
+    void draw(const Gpu& gpu) const {
+        glBindFramebuffer(GL_FRAMEBUFFER, target);
+        glViewport(0, 0, gpu.patch_w, gpu.patch_h);
+        glUseProgram(classify);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        glActiveTexture(GL_TEXTURE3);
+        glBindTexture(GL_TEXTURE_2D, mask);
+        glBindFramebuffer(GL_FRAMEBUFFER, gpu.fbo[guide]);
+        glViewport(0, 0, gpu.guide_w, gpu.guide_h);
+        glUseProgram(shade);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+};
+
 struct Gpu::Scene {
     GLuint check = 0, query = 0;
     uint64_t next = 0;
@@ -810,6 +852,23 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
             pins.reset();
         }
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
+    if (!slow && native_map && major >= 3) {
+        zero_flow.reset(new ZeroFlow);
+        try {
+            zero_flow->open(assets, vert, shade, patch_w, patch_h);
+            bind_map(zero_flow->shade);
+            glUniform1i(glGetUniformLocation(zero_flow->shade, "zero_map"), 3);
+            glUniform2f(glGetUniformLocation(zero_flow->shade, "guide_px"), 1.f / guide_w, 1.f / guide_h);
+            glUniform1i(glGetUniformLocation(zero_flow->shade, "guide_out"), 1);
+            glUniform1f(glGetUniformLocation(zero_flow->shade, "phase"), 0.5f);
+            if (glGetError() != GL_NO_ERROR) throw std::runtime_error("Cannot bind zero-motion guide");
+        } catch (const std::runtime_error& e) {
+            std::fprintf(stderr, "Zero-motion guide unavailable: %s\n", e.what());
+            zero_flow.reset();
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glActiveTexture(GL_TEXTURE0);
     }
     auto bind_pin = [&](Strokes::Pass& pass, const std::string& code) {
         pass.open(assets, code);
@@ -1466,6 +1525,12 @@ void Gpu::draw(int older, int newer, float phase, int out_w, int out_h, bool reu
         bind_pair(older, newer);
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(GL_TEXTURE_2D, tex[edge_map]);
+        // At the 1280 px cap, the mask pays for itself on quiet pairs. Reuse the stroke cache's scene check.
+        if (zero_flow && guided && at == 0.5f &&
+            (std::max(width, height) > 1280 || (marks && scene_test && scene_test->quiet))) {
+            zero_flow->draw(*this);
+            return;
+        }
         if (front) {
             glActiveTexture(GL_TEXTURE3);
             glBindTexture(GL_TEXTURE_2D, tex[anchor]);

@@ -469,7 +469,20 @@ vec4 encode_rgb(vec4 base, vec3 raw_a, vec3 raw_b) {
 }
 #endif
 
+#ifdef ZERO_FLOW
+uniform sampler2D zero_map;
+uniform vec2 guide_px;
+#endif
+
 void main() {
+#ifdef ZERO_FLOW
+    // Every lane in a derivative quad takes the same path. The guide is finer than the motion field.
+    vec2 center = (2.0 * floor(gl_FragCoord.xy * 0.5) + 1.0) * guide_px;
+    if (texture2D(zero_map, center).r > 0.5) {
+        gl_FragColor = vec4(128.0 / 255.0, 128.0 / 255.0, phase, 1.0);
+        return;
+    }
+#endif
     mediump vec3 raw_a = texture2D(older, uv).rgb, raw_b = texture2D(newer, uv).rgb;
     bool swept;
     vec4 base = shade(raw_a, raw_b, swept);

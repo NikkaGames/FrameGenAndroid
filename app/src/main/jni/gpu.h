@@ -35,6 +35,8 @@ private:
     std::unique_ptr<Pins> pins;
     struct Strokes;
     std::unique_ptr<Strokes> strokes;
+    struct ZeroFlow;
+    std::unique_ptr<ZeroFlow> zero_flow;
     struct Scene;
     std::unique_ptr<Scene> scene_test;
     struct Flat;
