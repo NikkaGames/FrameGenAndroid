@@ -1,4 +1,4 @@
-#if defined(WARP_PASS) && defined(GL_OES_standard_derivatives)
+#if __VERSION__ < 300 && defined(WARP_PASS) && defined(GL_OES_standard_derivatives)
 #extension GL_OES_standard_derivatives : enable
 #endif
 precision highp float;

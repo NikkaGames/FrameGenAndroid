@@ -216,6 +216,55 @@ struct Gpu::Pins {
     }
 };
 
+struct Gpu::Strokes {
+    GLuint save = 0, load = 0, grid = 0;
+    GLint save_at = -1, load_at = -1;
+    int first = -1, last = -1;
+
+    ~Strokes() {
+        if (save) glDeleteProgram(save);
+        if (load) glDeleteProgram(load);
+        glDeleteTextures(1, &grid);
+    }
+
+    void open(AAssetManager* assets, const std::string& display) {
+        const std::string vert = "#version 310 es\n#define attribute in\n#define varying out\n" + read_src(assets, "quad.vert");
+        const std::string head = "#version 310 es\n#define varying in\n#define texture2D texture\nprecision highp int;\n"
+                                 "layout(location=0) out mediump vec4 out_rgb;\n#define gl_FragColor out_rgb\n";
+        save = shader_pair(vert, head + "#define SAVE_PIN\n" + display);
+        load = shader_pair(vert, head + "#define LOAD_PIN\n" + display);
+        save_at = glGetUniformLocation(save, "phase");
+        load_at = glGetUniformLocation(load, "phase");
+    }
+
+    bool storage(int w, int h) {
+        if (grid) return true;
+        glGenTextures(1, &grid);
+        glActiveTexture(GL_TEXTURE5);
+        bind_tex(GL_TEXTURE_2D, grid, GL_NEAREST);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_R32UI, w, h);
+        return glGetError() == GL_NO_ERROR && grid;
+    }
+
+    void select(int a, int b, float phase) {
+        if (first == a && last == b) {
+            glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
+            glActiveTexture(GL_TEXTURE5);
+            glBindTexture(GL_TEXTURE_2D, grid);
+            glUseProgram(load);
+            glUniform1f(load_at, phase);
+        } else {
+            // The preceding pair can still be sampling this texture when the next pair starts.
+            glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+            glBindImageTexture(0, grid, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32UI);
+            glUseProgram(save);
+            glUniform1f(save_at, phase);
+            first = a;
+            last = b;
+        }
+    }
+};
+
 struct Gpu::Flat {
     GLuint check = 0, query = 0, sampler = 0, shade = 0, pass = 0, cached = 0;
     uint64_t next = 0;
@@ -739,6 +788,24 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
         }
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
     }
+    if (!slow && native_map && (major > 3 || (major == 3 && minor >= 1)) &&
+            ext && std::strstr(ext, "GL_OES_standard_derivatives")) {
+        GLint images = 0;
+        glGetIntegerv(GL_MAX_FRAGMENT_IMAGE_UNIFORMS, &images);
+        if (images > 0) {
+            strokes.reset(new Strokes);
+            try {
+                strokes->open(assets, display);
+                bind_out(strokes->save, false);
+                bind_out(strokes->load, false);
+                glUniform1i(glGetUniformLocation(strokes->load, "marks"), 5);
+                if (glGetError() != GL_NO_ERROR) throw std::runtime_error("Cannot bind stroke programs");
+            } catch (const std::runtime_error& e) {
+                std::fprintf(stderr, "Stroke cache unavailable: %s\n", e.what());
+                strokes.reset();
+            }
+        }
+    }
     if (pair_map && major >= 3) {
         flat.reset(new Flat);
         try {
@@ -817,6 +884,7 @@ Gpu::~Gpu() {
 
 void Gpu::reset() {
     if (hints) hints->reset();
+    if (strokes) strokes->first = -1;
     if (flat) {
         flat->select(*this, false);
         flat->pending = false;
@@ -848,6 +916,7 @@ int64_t Gpu::latch() {
 }
 
 void Gpu::copy_to(int slot, bool blend) {
+    if (strokes && (slot == strokes->first || slot == strokes->last)) strokes->first = -1;
     if (expose) {
         serial[slot] = ++sequence;
         stamps[slot] = stamp;
@@ -1229,6 +1298,7 @@ void Gpu::exposure(int older, int newer) {
 void Gpu::edges() {
     // Publishing a new edge field invalidates the midpoint derived from the preceding pair.
     mid_ok = false;
+    if (strokes) strokes->first = -1;
     glBindFramebuffer(GL_FRAMEBUFFER, fbo[edge_map]);
     glViewport(0, 0, patch_w, patch_h);
     glUseProgram(edge);
@@ -1410,8 +1480,16 @@ void Gpu::draw(int older, int newer, float phase, int out_w, int out_h, bool reu
         glBindTexture(GL_TEXTURE_2D, pins->grid);
     }
     screen();
-    glUseProgram(cached ? pins->pass : resolve);
-    glUniform1f(cached ? pins->phase : fine_at, phase);
+    Strokes* marks = reuse && out_w == width && out_h == height ? strokes.get() : nullptr;
+    if (marks && !marks->storage(out_w, out_h)) {
+        strokes.reset();
+        marks = nullptr;
+    }
+    if (marks) marks->select(older, newer, phase);
+    else {
+        glUseProgram(cached ? pins->pass : resolve);
+        glUniform1f(cached ? pins->phase : fine_at, phase);
+    }
     glActiveTexture(GL_TEXTURE4);
     glBindTexture(GL_TEXTURE_2D, tex[guide]);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);

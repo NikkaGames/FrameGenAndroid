@@ -278,7 +278,8 @@ private:
                 field = frame;
             }
             const float rate = Timing::limit(panel > 0.f ? std::min(mode, panel) : mode);
-            gpu->draw(a, b, frame.phase, w, h, std::lround(rate) >= 3 * game_fps);
+            const float reuse_rate = (Timing::long_gap(game_fps) ? 3.f : 2.4f) * game_fps;
+            gpu->draw(a, b, frame.phase, w, h, std::lround(rate) >= reuse_rate);
             if (pct) {
                 if (!hud) hud.reset(new Hud(assets, meter_fd.load()));
                 hud->draw(w, h, pct, out_rate.load(), detected.load(), gpu->npu_use(), now);

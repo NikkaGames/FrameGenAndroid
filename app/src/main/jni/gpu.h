@@ -33,6 +33,8 @@ private:
     std::unique_ptr<Search> candidates, fine_pick;
     struct Pins;
     std::unique_ptr<Pins> pins;
+    struct Strokes;
+    std::unique_ptr<Strokes> strokes;
     struct Flat;
     std::unique_ptr<Flat> flat;
     std::unique_ptr<Hints> hints;
