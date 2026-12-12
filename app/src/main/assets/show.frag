@@ -7,7 +7,9 @@ uniform vec2 texel;
 uniform sampler2D front;
 uniform highp sampler2D pose;
 #endif
-#if defined(LONG_PAIR) || defined(SHORT_MAP)
+#ifdef DIRECT_OUT
+const bool guide_out = false;
+#elif defined(LONG_PAIR) || defined(SHORT_MAP)
 uniform bool guide_out;
 #endif
 uniform vec2 pixel;

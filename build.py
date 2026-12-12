@@ -60,7 +60,7 @@ with tempfile.TemporaryDirectory(dir=build) as directory:
     work = Path(directory)
     apk = work / "unsigned.apk"
     run(sdk / "aapt", "package", "-f", "-M", src / "AndroidManifest.xml", "-I", android, "-S",
-        src / "res", "-A", src / "assets", "--version-code", "54", "--version-name", "0.54", "-J", work, "-F", apk)
+        src / "res", "-A", src / "assets", "--version-code", "55", "--version-name", "0.55", "-J", work, "-F", apk)
     classes = work / "classes"
     classes.mkdir()
     run(*java, "-jar", ecj, "-1.7", "-proc:none", "-encoding", "UTF-8", "-bootclasspath", android,

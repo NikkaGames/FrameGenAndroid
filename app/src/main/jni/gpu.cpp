@@ -413,7 +413,9 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
     if (ver) std::sscanf(ver, "OpenGL ES %d.%d", &major, &minor);
     GLuint guide_vs = pair_map ? shader(GL_VERTEX_SHADER, range + read_src(assets, "guide.vert")) : vert;
     const std::string view_def = pair_map ? "#define PAIR_VIEW\n" : "";
-    const std::string shade = view_def + warp + motion_src("show.frag");
+    // Without a resolve pass, every low-rate draw writes color directly to the window.
+    const std::string direct = slow && !native_map ? "#define DIRECT_OUT\n" : "";
+    const std::string shade = direct + view_def + warp + motion_src("show.frag");
     show = program(guide_vs, shade);
     auto bind_out = [&](GLuint pass, bool pan) {
         glUseProgram(pass);
