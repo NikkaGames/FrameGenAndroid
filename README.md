@@ -1,67 +1,188 @@
 # FrameGenAndroid
 
-FrameGenAndroid adds GPU frame interpolation to games on rooted Android phones. The default target is the global release of **Zenless Zone Zero** (`com.HoYoverse.Nap`). An experimental app picker supports other installed apps with a launcher activity.
+![Android 10+](https://img.shields.io/badge/Android-10%2B-3DDC84?logo=android&logoColor=white)
+![ABI arm64-v8a](https://img.shields.io/badge/ABI-arm64--v8a-0091BD)
+![OpenGL ES 2.0+](https://img.shields.io/badge/OpenGL%20ES-2.0%2B-5586A4?logo=opengl&logoColor=white)
+![Root required](https://img.shields.io/badge/Root-required-C0392B)
+[![License AGPL-3.0-or-later](https://img.shields.io/badge/License-AGPL--3.0--or--later-2C3E50)](LICENSE)
 
-## Compatibility
+FrameGenAndroid adds real-time frame interpolation to games on rooted Android devices. It captures a running game, estimates the motion between consecutive frames on the GPU, and presents generated frames between them at up to 185 FPS. The game itself is not modified.
 
-| | Supported configuration |
+The default target is the global release of **Zenless Zone Zero** (`com.HoYoverse.Nap`). Other installed apps with a launcher activity are supported experimentally.
+
+## Features
+
+- **High refresh rate output:** Generates frames for any refresh rate the display supports, up to 185 FPS. Frame pacing also covers output rates that do not divide evenly into the refresh rate.
+- **Automatic input detection:** Measures the game's frame rate and adapts when it changes during play.
+- **Camera and object motion:** Tracks both separately and selects between the captured frames where moving objects cover or reveal the background.
+- **NPU acceleration:** Moves the camera motion search to a supported NPU, with an automatic fallback to the GPU.
+- **Native-resolution capture:** Follows the game's own rendering resolution on Android 14 and later.
+- **Performance HUD:** Shows frame rates, frame times, and GPU, CPU, memory, battery, and NPU readings in a scalable overlay.
+
+## Requirements
+
+| Component | Requirement |
 | --- | --- |
-| Device | Rooted ARM64 Android phone with OpenGL ES 2.0 |
-| Android 14 and later | The selected app runs in the foreground. A touch-transparent compositor layer presents the output. |
-| Android 10–13 | Requires secondary-display support. The app hosts the game display and forwards touch input. |
-| Game input | Automatic detection from incoming frames, including changes during play |
-| Output | Device display modes, up to 185 FPS |
+| Android | 10 or later. Android 10–13 also requires support for secondary displays. |
+| Processor | 64-bit ARM (`arm64-v8a`) |
+| Graphics | OpenGL ES 2.0. OpenGL ES 3.0 and 3.1 enable additional optimizations. |
+| Root | Required for capture, presentation, and hardware sensors |
+| NPU | Optional. Uses an Android NNAPI accelerator or the Qualcomm HTP delegate. |
+
+## Installation
+
+1. Build the APK as described in [Building](#building).
+2. Install `app/build/outputs/apk/debug/app-debug.apk` on the device.
+3. Grant root access when FrameGenAndroid requests it.
 
 ## Usage
 
-1. Open FrameGenAndroid. To use another app, tap **Change** and search by name or package.
-2. Choose an output rate and capture resolution, then tap **Launch with frame generation** and grant root access.
-3. Set the game's own FPS limit as usual. The renderer adapts when the incoming rate settles. **End session** stops the renderer.
+1. Open FrameGenAndroid. To select another app, tap **Change** and search by name or package.
+2. Choose an output rate and a capture resolution.
+3. Tap **Launch with frame generation**.
 
-**Max · Display** reads the active refresh rate one second after the target app opens. A fixed output rate requests the corresponding display mode. If the panel stays at a higher rate, FrameGenAndroid keeps the selected cap and distributes frames across physical scans.
+The game's own frame rate limit stays in effect, and generation starts once the input rate has settled.
 
-**Native** is the default capture resolution. On Android 14 and later, it follows the resolution the selected app renders at, up to the active display dimensions. Earlier versions always capture at the display dimensions. **960 px** and **1280 px** cap the capture's long edge to reduce GPU work. **Adaptive** selects one of those caps for the output rate. The launcher remembers the target app, output rate, resolution and HUD scale. On Android 14 and later, leaving the selected app pauses generation and returning resumes it.
+| Android version | Session behavior |
+| --- | --- |
+| 14 and later | The game runs in the foreground, and the output appears in a touch-transparent layer above it. Leaving the game pauses generation, and returning resumes it. **End session** in the launcher or the notification stops the session. |
+| 10–13 | FrameGenAndroid hosts the game on a secondary display and forwards touch input. The Back action opens a menu with the current frame rates and **End session**. |
 
-**NPU acceleration** is enabled by default. The launcher checks the motion model on the accelerator, displays its hardware and reported driver or delegate version, and disables the switch when the check fails. Changes apply to the running renderer and are saved for later sessions.
+### Settings
 
-The scalable HUD shows output FPS, detected input FPS (`IN`), frame time and available hardware sensors. The NPU row shows how many frame pairs per second used accelerator results. It reads **GPU only** at 36 FPS input or below, where the renderer tracks the camera without the NPU. On Qualcomm devices with accessible sysmon counters, `HMX` and `HVX` show device-wide matrix and vector engine utilization. `BATT` reports power at the battery with its charging or discharging state. It uses reported pack power or calculates watts from gauge voltage and current. Memory and regulator temperatures have separate rows.
+Settings are saved and reused for later sessions.
 
-On MediaTek devices such as the Xiaomi 13T, the HUD reads GPU load and frequency from GED or the Mali driver, and shared GPU memory from Mali's allocated page count. Temperatures come from the hottest sensor in each reported CPU, GPU, DRAM-channel or regulator group. The RAM row uses MT/s when the memory controller reports a DDR transfer rate and MHz when a clock is available.
+| Setting | Options | Default | Description |
+| --- | --- | --- | --- |
+| Output rate | Max, or a supported refresh rate | Max | **Max** uses the refresh rate that is active one second after launch. A fixed rate requests the matching display mode and remains the output limit if the display runs faster. |
+| Capture resolution | Native, 960 px, 1280 px, Adaptive | Native | **Native** follows the game's rendering resolution on Android 14 and later, and the display resolution on earlier versions. **960 px** and **1280 px** limit the long edge to reduce GPU work. **Adaptive** applies the 960 px limit when the output rate can reach 120 Hz, and the 1280 px limit otherwise. |
+| NPU acceleration | On, Off | On | Available when the launcher detects a supported NPU. Changes apply to the running session. |
+| Overlay scale | Off, 50–200% | 100% | Sets the size of the performance HUD. |
 
-## Renderer
+### Performance HUD
 
-A C++ render thread acquires frames from an Android `SurfaceTexture`. During automatic detection the renderer displays real frames. Once the capture cadence settles, it selects the timing and motion search for the measured input rate. At or above the selected output rate, the renderer presents real captures directly. For interpolation, OpenGL ES shaders estimate camera and object motion once per pair and use luminance and chroma to select between the real captures at moving edges. At input rates above 36 FPS, motion analysis runs at up to 960 px on the long edge. Large captures reuse the pair’s midpoint motion field and sample the original captures at each display timestamp.
+| Row | Readings |
+| --- | --- |
+| `GPU` | Temperature, load, clock, and power |
+| `GPU RAM` | Shared memory in use by the GPU |
+| `CPU` | Temperature, load, and power |
+| `RAM` | Memory in use, DRAM temperature, and transfer rate or clock |
+| `PMIC` / `VRM` | Regulator temperature |
+| `BATT` | Battery power and charging state |
+| `NPU` | Frame pairs per second that used NPU results, or `GPU only` when the GPU performs the search. On supported Qualcomm devices, `HMX` and `HVX` show the device-wide load of the matrix and vector engines. |
+| `GLES2` | Output frame rate, frame time, and input frame rate (`IN`) |
+| `Frametime` | Graph of recent frame times |
 
-When the capture is more than 1.2 times as large as the motion grid, the motion searches read a half-size copy of each frame. This reduces GPU memory traffic and filters out detail finer than the motion grid. Displayed colors still come from the full-size captures.
+Available readings depend on the sensors that the device exposes. GPU readings support Qualcomm Adreno GPUs and, through GED or the Mali driver, MediaTek devices. Missing values appear as `--` or are omitted.
 
-On Android 14 and later, FrameGenAndroid regularly checks how large the selected app’s layers are on the capture display. After two matching readings it reopens the capture at the smallest size that keeps all of their pixels, with a long edge of at least 960 px. If the app later needs more pixels, the capture grows again, and each later reduction waits longer. When a game renders below the display resolution, the compositor no longer enlarges each capture on the GPU, the renderer processes only the pixels the game drew, and the display scales the output to the panel.
+## How It Works
 
-At 36 FPS or below, the renderer fits a projective camera transform from tracked features. It also uses the preceding capture to distinguish moving foreground objects from newly visible scenery. Captures with a long edge of up to 1280 px retain direct shading. Larger captures use a 960 px motion grid. On GPUs with vertex texture sampling, coherent camera pans reuse a midpoint field with quarter-pixel displacements and source weights. During independently moving foreground animations, the renderer recalculates visibility at each output timestamp. Presentation keeps the capture’s full pixel dimensions. Interpolation typically buffers about two game frames.
+```mermaid
+flowchart LR
+    game[Game] --> capture[Capture]
+    capture --> rate[Input rate detection]
+    rate --> motion[Motion estimation]
+    motion --> blend[Interpolation]
+    blend --> output[Paced output]
+    capture -.-> npu[NPU camera search]
+    npu -.-> motion
+```
 
-On compatible OpenGL ES 3.1 GPUs, compute shaders evaluate motion candidates in parallel. They accelerate foreground tracking at low input rates and regional motion searches at higher input rates. During camera movement, each workgroup also scores candidate displacements and samples narrow moving edges for four fine-grid cells. Ambiguous displacement scores and nearly stationary camera regions use the fragment shader's original displacement search. The fragment-shader path also supports devices without compute shaders.
+1. **Capture:** On Android 14 and later, a root process mirrors the window tree to a virtual display, which keeps the generated output out of the capture. On earlier versions, the game renders directly to the virtual display that hosts it.
+2. **Input rate detection:** Captured frames pass through unchanged until their rate has settled. The measured rate then selects the frame timing and the motion search. When the game already reaches the output rate, its frames are presented directly.
+3. **Motion estimation:** OpenGL ES shaders estimate camera and object motion once for each pair of frames, at a limited analysis resolution. Large captures are analyzed at half size, while displayed colors always come from the full-size frames.
+4. **Interpolation:** For each output timestamp, both captured frames are sampled along the estimated motion. Differences in luminance and chroma determine which frame supplies each pixel at moving edges.
+5. **Paced output:** Generated and captured frames are scheduled against the display's refresh cycle, with a buffer that absorbs irregular input.
 
-Above 36 FPS input, FrameGenAndroid uses a hardware NPU for the camera motion search when Android exposes a compatible NNAPI accelerator or Qualcomm HTP delegate. The NPU scores 81 displacements for each block in a small copy of the game frame. A quick CPU search centers that range first, and identical copies skip inference. The GPU then checks the best few against the captured frames instead of scanning more than 5,000 displacements. If a result misses its frame pair or the accelerator is unavailable, OpenGL ES performs the full scan. The display thread never waits for inference.
+### Motion Search
 
-At low input rates, compatible OpenGL ES 3 GPUs can reuse stationary-edge decisions across outputs when the display and capture dimensions match and the output rate is at least three times the input rate. Pixels near a decision threshold use the original edge calculation.
+| Input rate | Camera motion | Analysis resolution |
+| --- | --- | --- |
+| Above 36 FPS | Block matching on the NPU, or an exhaustive search on the GPU | Up to 960 px |
+| 36 FPS or below | Projective transform fitted to tracked features. The preceding frame helps to separate moving objects from newly revealed background. | Up to 1280 px, or 960 px for larger captures |
 
-Above 36 FPS input, OpenGL ES 3 GPUs can skip midpoint guide calculations in large captures wherever the surrounding motion vectors are all zero. The guide stores motion in quarter-pixel steps. Output pixels without motion finish after a single guide lookup.
+On OpenGL ES 3.0 and 3.1, additional paths evaluate motion candidates in compute shaders, skip regions without motion, and reuse results for stationary content across generated frames.
 
-For large captures with a mostly stationary background, the renderer can mark motion-guide cells that use the same fixed-position blend. One filtered lookup identifies matching neighbors. The renderer switches guide formats between frame pairs as the scene changes.
+### NPU Acceleration
 
-## Build
+The NPU worker runs in a separate process. For each block in a reduced copy of a frame pair, the model in `motion.tflite` scores 81 displacements around the result of a coarse CPU search. The GPU then checks the best candidates against the captured frames instead of scanning all 5,329 displacements.
 
-The project uses the AIDE layout, Android Gradle Plugin 3.5.0, Java 7 source compatibility, and `ndk-build` for the ARM64 library. Open the project in AIDE or run the Termux build from the repository root.
+If a result arrives late or no supported NPU is available, the GPU performs the full scan. The display thread never waits for the NPU.
+
+### Capture Resolution
+
+Many games render below the display resolution. On Android 14 and later, FrameGenAndroid reads the size of the game's layers from the system compositor and captures at the smallest size that preserves every rendered pixel, with a long edge of at least 960 px. The compositor scales the output to the display. The capture size follows later changes to the game's rendering resolution.
+
+## Limitations
+
+- Interpolation typically buffers about two game frames, which increases latency.
+- Support for apps other than Zenless Zone Zero is experimental.
+- NPU acceleration applies to input rates above 36 FPS.
+- On Android 10–13, the capture does not follow the game's rendering resolution.
+
+## Building
+
+The project uses the AIDE layout with Android Gradle Plugin 3.5.0, Java 7 source compatibility, and `ndk-build` for the native code. It can be opened in AIDE or built from Termux on a rooted device.
+
+### Termux
+
+The build script requires Python 3, Java 11 or later with `keytool`, `apksigner`, and the SDK and NDK that are bundled with AIDE.
 
 ```sh
+pkg install git python openjdk-21 apksigner
+git clone https://github.com/NikkaGames/FrameGenAndroid.git
+cd FrameGenAndroid
 python3 build.py
 ```
 
-The Termux build requires rooted access to the AIDE toolchain, Python 3, Java 11 or later, `keytool`, and `apksigner`. It uses up to two CPU cores, downloads checksum-verified ECJ and D8 jars on the first build, and signs the APK with a local debug key.
+Run `build.py` from a root shell, because the AIDE toolchain is stored in the private data of the app. `AIDE_SDK` and `ANDROID_NDK_HOME` must be set if AIDE is installed under a package name other than `com.aide.clone`.
 
-`python3 model.py` rewrites the NPU model in `app/src/main/assets/motion.tflite`. Run it after changing the image, block or window size in `match.h`.
+The first build downloads the pinned ECJ and R8 compilers, verifies their checksums, and creates a local debug signing key. The signed APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 
-| Build setting | Default |
+| Environment variable | Purpose | Default |
+| --- | --- | --- |
+| `AIDE_SDK` | Directory that contains `aapt` and `android.jar` | SDK bundled with AIDE |
+| `ANDROID_NDK_HOME` | Directory that contains `ndk-build` | NDK bundled with AIDE |
+| `ECJ_JAR`, `R8_JAR` | Local copies of the pinned compilers | Downloaded to the cache |
+| `XDG_CACHE_HOME` | Parent directory of the compiler cache and the signing key | `~/.cache` |
+
+### NPU Model
+
+`model.py` generates `app/src/main/assets/motion.tflite`. The model must be regenerated after a change to the image, block, or search size in `app/src/main/jni/match.h`:
+
+```sh
+python3 model.py
+```
+
+## Project Structure
+
+```text
+app/src/main/
+├── assets/     GLSL shaders, NPU model, and HUD font
+├── java/       Launcher, session control, and root processes
+├── jni/        Renderer, frame pacing, HUD, and NPU worker
+└── res/        Icons, animations, and theme
+build.py        Termux build script
+model.py        NPU model generator
+```
+
+| Source | Responsibility |
 | --- | --- |
-| `AIDE_SDK` | `/data/user/0/com.aide.clone/no_backup/.aide` |
-| `ANDROID_NDK_HOME` | `/data/user/0/com.aide.clone/no_backup/ndksupport-1710240003/android-ndk-aide` |
-| APK output | `app/build/outputs/apk/debug/app-debug.apk` |
+| `GameHost.java` | Session on Android 14 and later: window mirroring, capture, and output layer |
+| `GamePlay.java`, `RootSide.java` | Session on Android 10–13: hosted game display and input forwarding |
+| `GameSize.java` | Detection of the game's rendering resolution |
+| `player.cpp` | Render thread and display synchronization |
+| `cadence.h`, `timing.h` | Input rate detection and frame pacing |
+| `gpu.cpp` | Motion estimation and interpolation passes |
+| `hints.cpp`, `infer.cpp` | Communication with the NPU worker, and the worker itself |
+| `hud.cpp`, `meter.cpp` | Performance HUD and hardware sensors |
+
+## Third-Party Components
+
+The HUD font is derived from [Barlow](https://github.com/jpt/barlow), which is licensed under the [SIL Open Font License 1.1](app/src/main/assets/Barlow-OFL.txt).
+
+## License
+
+Copyright © 2026–2027 Nika Okromtchedlishvili <okromtchedlishvilinika@gmail.com>
+
+FrameGenAndroid is free software, licensed under the [GNU Affero General Public License](LICENSE) as published by the Free Software Foundation, either version 3 or, at your option, any later version. The HUD font remains under its own license, as noted above.
