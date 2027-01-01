@@ -16,12 +16,17 @@ void main() {
     vec2 seed = readVec(code);
     vec2 shift = (floor(gl_FragCoord.xy) - scan.y) * scan.x;
 #ifdef LONG_PAIR
-    if (scan.x < 1.0) shift = seed + shift * mix(vec2(1.0), vec2(2.0), step(vec2(40.0), abs(seed)));
-    else shift = sign(shift) * (min(abs(shift), 40.0) + 4.0 * max(abs(shift) - 40.0, 0.0));
+    if (scan.x < 1.0) {
+        shift = seed + shift * mix(vec2(1.0), vec2(2.0), step(vec2(40.0), abs(seed)));
+    } else {
+        shift = sign(shift) * (min(abs(shift), 40.0) + 4.0 * max(abs(shift) - 40.0, 0.0));
+    }
 #else
-    if (scan.x < 1.0) shift = seed + shift * mix(vec2(1.0), vec2(2.0), step(vec2(64.0), abs(seed)));
-    else if (max(abs(seed.x), abs(seed.y)) > max(8.0, 0.012 / pixel.x))
+    if (scan.x < 1.0) {
+        shift = seed + shift * mix(vec2(1.0), vec2(2.0), step(vec2(64.0), abs(seed)));
+    } else if (max(abs(seed.x), abs(seed.y)) > max(8.0, 0.012 / pixel.x)) {
         shift += 4.0 * (shift - clamp(shift, -60.0, 60.0));
+    }
 #endif
 #ifdef TRACK_CAM
     // The 72 measured displacements include foreground and background candidates.
@@ -48,7 +53,7 @@ void main() {
             vec2 tile = vec2(float(x), float(y));
             vec2 jitter = fract(vec2(dot(tile, vec2(0.37, 0.61)), dot(tile, vec2(0.73, 0.29))));
 #ifdef PAN_GRID
-            // Sample the scenery above the character and clear of the corner controls.
+            // Sample scenery away from the player character and the corner controls.
             vec2 pos = vec2(0.06, 0.34) + vec2(0.88, 0.49) * (tile + 0.2 + 0.6 * jitter) / vec2(9.0, 5.0);
             vec4 ref = texture2D(older, pos);
             float change = dot(abs(ref - texture2D(newer, pos)), vec4(0.25));
@@ -65,7 +70,7 @@ void main() {
             peak = max(peak, err);
         }
     }
-    // Tied repeating patterns favour a continuous pan. Independent foreground motion has bounded influence.
+    // Tied repeating patterns favor a continuous pan. Independent foreground motion has bounded influence.
 #ifndef PAN_GRID
     const float weights = 45.0;
 #endif

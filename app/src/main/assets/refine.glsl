@@ -30,7 +30,7 @@ float cost(vec2 shift, out mediump vec3 rgb, out float change) {
     mediump vec3 ty = residual(uv + dy, d, top), by = residual(uv - dy, d, bottom);
     rgb = center + 0.5 * r;
     change = 0.20 * dot(abs(r) + abs(rx) + abs(lx) + abs(ty) + abs(by), luma);
-    // A flat wall can match both frames even when a stroke crosses the tile.
+    // A plain surface can match both frames even when a thin feature crosses the tile.
     // Reward contrast only to the extent that the same structure matches across frames.
     mediump vec3 edge = abs(right - left) + abs(top - bottom) +
             abs(center - 0.25 * (right + left + top + bottom));

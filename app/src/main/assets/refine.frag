@@ -86,8 +86,14 @@ void ridge(vec2 cam, vec2 axis, inout vec2 best, inout mediump vec3 rgb) {
             vec2 at = uv + t * dir;
             float r = dot(texture2D(older, at - d).rgb - texture2D(newer, at + d).rgb, luma)
                     * (1.0 - 0.018 * abs(t));
-            if (r > high) { high = r; peak = t; }
-            if (r < low) { low = r; dip = t; }
+            if (r > high) {
+                high = r;
+                peak = t;
+            }
+            if (r < low) {
+                low = r;
+                dip = t;
+            }
         }
         if (min(high, -low) < 0.055 || abs(peak - dip) < 1.5 || abs(peak + dip) > 10.0) return;
     }
@@ -97,7 +103,11 @@ void ridge(vec2 cam, vec2 axis, inout vec2 best, inout mediump vec3 rgb) {
     for (int signId = 0; signId < 2; ++signId) {
         vec2 v = clamp(cam + (signId == 0 ? offset : -offset), vec2(MIN_MOVE), vec2(MAX_MOVE));
         float next = profile(at, 0.5 * v * pixel, 3.0 * dir, color);
-        if (next + 0.015 < rank) { rank = next; best = v; rgb = color; }
+        if (next + 0.015 < rank) {
+            rank = next;
+            best = v;
+            rgb = color;
+        }
     }
 }
 
@@ -109,7 +119,10 @@ struct Patch {
 void anchor(vec2 at, vec2 span, inout vec2 key, inout float change) {
     vec3 a = texture2D(older, at).rgb, b = texture2D(newer, at + span).rgb;
     float diff = dot(abs(a - b), luma);
-    if (diff > change) { change = diff; key = at; }
+    if (diff > change) {
+        change = diff;
+        key = at;
+    }
 }
 
 void seek(Patch tile, vec2 v, inout vec2 best, inout float rank) {
@@ -122,7 +135,10 @@ void seek(Patch tile, vec2 v, inout vec2 best, inout float rank) {
     if (score >= rank) return;
     diff = abs(tile.top - texture2D(newer, at + dy).rgb) + abs(tile.bottom - texture2D(newer, at - dy).rgb);
     score += 0.16 * dot(diff, luma) + 0.0004 * length(v);
-    if (score < rank) { rank = score; best = v; }
+    if (score < rank) {
+        rank = score;
+        best = v;
+    }
 }
 
 void track(vec2 cam, inout vec2 best, inout mediump vec3 rgb) {
@@ -187,7 +203,7 @@ void main() {
     {
         err = cost(cam, rgb, camDiff);
 #ifdef LONG_PAIR
-        // A camera warp can match a blank road perfectly while erasing the object crossing it.
+        // A camera warp can match a plain background perfectly while erasing an object that crosses it.
         if (err > 0.002 || length(cam) > 2.0) {
 #else
         if (err > 0.002) {

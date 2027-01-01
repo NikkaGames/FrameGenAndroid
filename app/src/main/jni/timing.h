@@ -8,6 +8,7 @@ struct Sample {
     float phase;
 
     bool same_pair(const Sample& b) const { return older == b.older && newer == b.newer; }
+
     bool operator==(const Sample& b) const {
         return same_pair(b) && phase == b.phase;
     }
@@ -18,12 +19,13 @@ public:
     // A pan can span a repeated image while two newer captures are already queued.
     static constexpr int slots = 5;
     static bool long_gap(int fps) { return fps <= 36; }
+
     Timing(int fps, float hz) : input(std::llround(1e9 / fps)), low_fps(long_gap(fps)), period(input) {
         set_rate(hz);
         std::fill(gaps, gaps + window, input);
     }
 
-    static float limit(float hz) { return std::min(hz, 185.f); }
+    static float limit(float hz) { return std::min(hz, 185.0f); }
     bool can_mix() const { return output < input - input / 200; }
 
     bool retune(const Timing& next) {
@@ -41,22 +43,22 @@ public:
         return true;
     }
 
-    void set_rate(float hz, float panel = 0.f) {
+    void set_rate(float hz, float panel = 0.0f) {
         const float target = limit(hz);
         const int64_t step = std::llround(1e9 / target);
         const int scans = int(std::lround(double(input) / step));
         const float ratio = panel / target;
-        const bool mixed = panel > 0.f && std::abs(ratio - std::max(1.f, std::round(ratio))) > 0.005f * ratio;
+        const bool mixed = panel > 0.0f && std::abs(ratio - std::max(1.0f, std::round(ratio))) > 0.005f * ratio;
         // Even a 2x output has uneven capture arrivals on a nondivisible panel.
         const bool timed = step < input && (low_fps || mixed || std::abs(input - scans * step) > step / 100);
-        const int64_t raster = mixed && panel > target && timed ? std::llround(1.e9 / panel) : 0;
+        const int64_t raster = mixed && panel > target && timed ? std::llround(1.0e9 / panel) : 0;
         const bool changed = raster != mode_ns || step != output;
         if (changed) {
             mode_ns = panel_ns = raster;
             reset_mix();
         }
-        const int ticks = int(std::floor(input * panel / 1.e9));
-        const int64_t sub = ticks >= 2 ? std::llround(ticks * 1.e9 / panel) : 0;
+        const int ticks = int(std::floor(input * panel / 1.0e9));
+        const int64_t sub = ticks >= 2 ? std::llround(ticks * 1.0e9 / panel) : 0;
         const int64_t grid = timed && sub < input - input / 20 ? sub : 0;
         if (grid != hint || timed != use_pts || (low_fps && changed)) {
             hint = unit = grid;
@@ -109,11 +111,11 @@ public:
             return false;
         }
         // Keep one missed slot available. Android may already have paced the callback
-        // stream to our target on a faster panel, with alternating short and long scans.
+        // stream to the target on a faster panel, with alternating short and long scans.
         next_out = std::max(next_out + output, now);
         if (mode_ns) {
             // With Android-paced callbacks the first callback can be anywhere
-            // within a scan of our deadline. Their phase bounds locate the next one.
+            // within a scan of the deadline. Their phase bounds locate the next one.
             offsets[mix_idx] = now - (next_out - output);
             mix_idx = (mix_idx + 1) % mix_len;
             int64_t gate = early;
@@ -326,7 +328,7 @@ public:
     }
 
     Sample at(int64_t now, bool mix_ok = true) {
-        if (last < 0) return {-1, -1, 1.f};
+        if (last < 0) return {-1, -1, 1.0f};
         if (now == last_tick) now += view_off;
         const int64_t step = std::max(scan, output);
         const bool repeats = pause_at >= first && last - pause_at <= 2 * pause_gap + 2;
@@ -336,7 +338,7 @@ public:
         if (!mix_ok || !can_mix() || (!repeats && step >= period * 0.98 && span <= step + snap)) {
             played = pts[last % slots];
             prime = use_pts;
-            return {last, last, 1.f};
+            return {last, last, 1.0f};
         }
         // Cover recent misses with at most two estimated source intervals.
         const int64_t delay = std::max(period, std::min(2 * period, span));
@@ -363,25 +365,25 @@ public:
         const int keep = use_pts ? slots : slots - 1;
         int64_t head = std::max(first, last - keep + 1);
         while (head < last && hidden[head % slots]) ++head;
-        if (played <= knots[head % slots] + snap) return {head, head, 1.f};
+        if (played <= knots[head % slots] + snap) return {head, head, 1.0f};
         int64_t prev = head;
         for (int64_t i = head + 1; i <= last; ++i) {
             int slot = int(i % slots);
             if (hidden[slot]) continue;
             const int64_t b = knots[slot];
             if (played >= b - snap) {
-                if (played <= b + snap) return {i, i, 1.f};
+                if (played <= b + snap) return {i, i, 1.0f};
                 prev = i;
                 continue;
             }
-            if (pts[slot] - pts[prev % slots] > pause_ns) return {prev, prev, 1.f};
+            if (pts[slot] - pts[prev % slots] > pause_ns) return {prev, prev, 1.0f};
             const float phase = phase_at(int(prev % slots), slot, played);
-            if (phase >= 1.f) return {i, i, 1.f};
+            if (phase >= 1.0f) return {i, i, 1.0f};
             return {prev, i, phase};
         }
         // A sustained stop still ends on the most recent real image.
-        if (hidden[last % slots] && played >= pts[last % slots]) return {last, last, 1.f};
-        return {prev, prev, 1.f};
+        if (hidden[last % slots] && played >= pts[last % slots]) return {last, last, 1.0f};
+        return {prev, prev, 1.0f};
     }
 
 private:
@@ -415,8 +417,11 @@ private:
         if (!step) return false;
         int single = 0, twice = 0;
         for (int64_t gap : gaps) {
-            if (std::abs(gap - step) < step / 9) ++single;
-            else if (std::abs(gap - 2 * step) < step / 9) ++twice;
+            if (std::abs(gap - step) < step / 9) {
+                ++single;
+            } else if (std::abs(gap - 2 * step) < step / 9) {
+                ++twice;
+            }
         }
         return single >= window / 3 && twice >= 2 && single + twice >= (aligned ? 17 : 20);
     }
@@ -432,12 +437,16 @@ private:
                 if (gap >= 3 * input / 4 && gap <= 19 * input / 20) {
                     sum += gap;
                     ++count;
-                } else if (gap >= 3 * input / 2 && gap <= 19 * input / 10) ++twice;
+                } else if (gap >= 3 * input / 2 && gap <= 19 * input / 10) {
+                    ++twice;
+                }
             }
             if (count >= window / 3 && twice >= 2 && fits(sum / count)) {
                 unit = sum / count;
                 aligned = true;
-            } else unit = hint;
+            } else {
+                unit = hint;
+            }
         }
         if ((aligned || (stride_at >= first && last - stride_at <= window)) && last >= first + window) {
             // The GPU checks A→B after C arrives. Measure when that answer
@@ -453,10 +462,10 @@ private:
     }
 
     float phase_at(int a, int b, int64_t t) const {
-        if (t >= knots[b]) return 1.f;
+        if (t >= knots[b]) return 1.0f;
         const int64_t at = bend[b];
         if (at && t >= at)
-            return phase0[b] + (1.f - phase0[b]) * float(t - at) / float(knots[b] - at);
+            return phase0[b] + (1.0f - phase0[b]) * float(t - at) / float(knots[b] - at);
         return float(t - knots[a]) / float(knots[b] - knots[a]);
     }
 

@@ -26,7 +26,10 @@ void seed_map(int id) {
         uvec2 key = (cost << 13u) | (uvec2(slot, slot + 1u) << 6u) | col;
         pair = uvec2(min(key.x, key.y), max(key.x, key.y));
     }
-    if (id == 0) { first = 0xffffffffu; second = 0xffffffffu; }
+    if (id == 0) {
+        first = 0xffffffffu;
+        second = 0xffffffffu;
+    }
     memoryBarrierShared();
     barrier();
     if (id < 37) atomicMin(first, pair.x);
@@ -35,7 +38,10 @@ void seed_map(int id) {
     if (id < 37) atomicMin(second, pair.x == first ? pair.y : pair.x);
     memoryBarrierShared();
     barrier();
-    if (id == 0) { base = seed_vec(first); alt = seed_vec(second); }
+    if (id == 0) {
+        base = seed_vec(first);
+        alt = seed_vec(second);
+    }
 }
 
 void scan_box(vec2 origin, vec3 a, vec3 b, vec3 c, vec3 e) {
@@ -53,7 +59,10 @@ void scan_box(vec2 origin, vec3 a, vec3 b, vec3 c, vec3 e) {
     if (id == 0) {
         int pick = winners[0];
         for (int i = 1; i < 9; ++i) if (costs[winners[i]] < costs[pick]) pick = winners[i];
-        if (costs[pick] < score) { score = costs[pick]; best = origin + offset_at(pick, 9.0); }
+        if (costs[pick] < score) {
+            score = costs[pick];
+            best = origin + offset_at(pick, 9.0);
+        }
     }
     memoryBarrierShared();
     barrier();
@@ -89,9 +98,15 @@ void main() {
             nearby = vec2(0.0);
             float low = costs[4];
             for (int i = 0; i < 9; ++i) {
-                if (costs[i] < low) { low = costs[i]; nearby = 8.0 * offset_at(i, 3.0); }
+                if (costs[i] < low) {
+                    low = costs[i];
+                    nearby = 8.0 * offset_at(i, 3.0);
+                }
             }
-            if (low < score) { score = low; best = nearby; }
+            if (low < score) {
+                score = low;
+                best = nearby;
+            }
         }
         memoryBarrierShared();
         barrier();

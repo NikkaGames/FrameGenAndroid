@@ -2,7 +2,7 @@ varying vec2 uv;
 uniform sampler2D paths;
 
 // Both channels of a track pair describe older-to-newer motion. The surrounding
-// tracks can still see the facade when the central tile follows a character.
+// tracks can still see the background when the central tile follows the foreground.
 void main() {
     vec2 moves[27];
     float weights[27];
@@ -18,15 +18,15 @@ void main() {
             vec2 mean = 0.5 * (a + b), delta = a - b;
             float fit = 1.0 / (1.0 + dot(delta, delta) / (8.0 + 0.004 * dot(mean, mean)));
             moves[k] = mean;
-            weights[k] = (0.2 + 0.8 * fit) / (1.0 + 0.008 * float(x*x) + 0.8 * float(y*y));
-            fastest = max(fastest, dot(mean,mean));
+            weights[k] = (0.2 + 0.8 * fit) / (1.0 + 0.008 * float(x * x) + 0.8 * float(y * y));
+            fastest = max(fastest, dot(mean, mean));
             average += weights[k] * mean;
             mass_sum += weights[k];
             ++k;
         }
     }
     if (fastest < 196.0) {
-        gl_FragColor = vec4((128.0 + codeVec(average/mass_sum)) / 255.0, 0.0, 1.0);
+        gl_FragColor = vec4((128.0 + codeVec(average / mass_sum)) / 255.0, 0.0, 1.0);
         return;
     }
     float peak = 0.0;
@@ -40,7 +40,10 @@ void main() {
         }
         // A stationary HUD should not outweigh several independent moving patches.
         mass *= 1.0 + 1.9 * smoothstep(2.0, 45.0, length(v));
-        if (mass > peak) { peak = mass; mode = v; }
+        if (mass > peak) {
+            peak = mass;
+            mode = v;
+        }
     }
     float radius = 3.0 + 0.13 * length(mode), total = 0.0;
     vec2 sum = vec2(0.0);

@@ -127,8 +127,8 @@ public final class GameHost {
             feed = new Surface(texture);
             float captureHz = fps;
             if (fps == 30 || fps == 0) {
-                // A divided mirror can miss a game pose between two capture scans.
-                // The panel can switch modes after launch. Sample changes on any supported scan.
+                // A capture rate below the panel's can skip a game frame, and the panel can change modes after launch.
+                // Request the highest supported rate.
                 for (Display.Mode mode : panel.getSupportedModes())
                     captureHz = Math.max(captureHz, mode.getRefreshRate());
             }
@@ -141,7 +141,7 @@ public final class GameHost {
             crop = tr.getMethod("setWindowCrop", sc, Rect.class);
             tx = new SurfaceControl.Transaction();
 
-            // Mirror the window tree. A display recording also includes the separate output overlay.
+            // Mirror the window tree, because a display recording would include the output overlay.
             mirror = SurfaceControl.class.getConstructor().newInstance();
             if (!Boolean.TRUE.equals(Class.forName("android.view.IWindowManager")
                     .getMethod("mirrorDisplay", int.class, sc).invoke(window, id, mirror)))
@@ -269,9 +269,11 @@ public final class GameHost {
                         // Android 14 omits focusability; status and navigation bars are trusted surfaces.
                         continue;
                     }
-                    if (system) front = SHADE;
-                    else if (title.startsWith(app + "/") || title.contains(" " + app + "/"))
+                    if (system) {
+                        front = SHADE;
+                    } else if (title.startsWith(app + "/") || title.contains(" " + app + "/")) {
                         front = GAME;
+                    }
                     break;
                 }
             } catch (IllegalAccessException e) {
@@ -299,7 +301,8 @@ public final class GameHost {
             throws Exception {
         if (Process.myUid() != 0) throw new IOException("Allow FrameGenAndroid in your root manager");
         if (user < 0 || id < 0 || (fps != 0 && fps != 30 && fps != 60) || pick < 0 || pick > 185 ||
-                (edge != MainActivity.NATIVE && edge != 0 && edge != 960 && edge != 1280)) throw new IOException("Invalid session settings");
+                (edge != MainActivity.NATIVE && edge != 0 && edge != 960 && edge != 1280))
+            throw new IOException("Invalid session settings");
         DisplayManager dm = (DisplayManager)ctx.getSystemService(Context.DISPLAY_SERVICE);
         Display panel = dm.getDisplay(id);
         if (panel == null) throw new IOException("Output display disconnected");
@@ -327,11 +330,15 @@ public final class GameHost {
                         scale = pct;
                         if (size == 2) npu = in.readBoolean();
                     }
-                }
-                catch (EOFException end) { Log.d("InterpHost", "Session closed"); }
-                catch (IOException e) { Log.d("InterpHost", "Session pipe closed", e); }
-                finally {
-                    synchronized (windows) { closed = true; windows.notifyAll(); }
+                } catch (EOFException end) {
+                    Log.d("InterpHost", "Session closed");
+                } catch (IOException e) {
+                    Log.d("InterpHost", "Session pipe closed", e);
+                } finally {
+                    synchronized (windows) {
+                        closed = true;
+                        windows.notifyAll();
+                    }
                 }
             }
         }, "Interp-stop");
@@ -351,10 +358,13 @@ public final class GameHost {
                 boolean shade = state == GameWnd.SHADE;
                 long now = SystemClock.uptimeMillis();
                 if (windows.error != null) throw windows.error;
-                if (state == GameWnd.AWAY || (shade && output == null) || panel.getState() != Display.STATE_ON || Boolean.TRUE.equals(task.locked.invoke(task.window))
-                        || !task.front(id, user, shade, app)) {
+                if (state == GameWnd.AWAY || (shade && output == null) || panel.getState() != Display.STATE_ON ||
+                        Boolean.TRUE.equals(task.locked.invoke(task.window)) || !task.front(id, user, shade, app)) {
                     vote.set(false);
-                    if (output != null) { output.close(); output = null; }
+                    if (output != null) {
+                        output.close();
+                        output = null;
+                    }
                     if (!waiting) message("STATS Paused until the selected app returns");
                     waiting = true;
                     sampleAt = reportAt = 0;
@@ -372,7 +382,7 @@ public final class GameHost {
                 Display.Mode active = panel.getMode();
                 if (pick != 0 && (active.getPhysicalWidth() != group.getPhysicalWidth() ||
                         active.getPhysicalHeight() != group.getPhysicalHeight())) {
-                    // A game's resolution policy can select a different set of physical mode IDs.
+                    // A game's resolution policy can switch to another set of physical mode IDs.
                     vote.set(false);
                     group = active;
                     mode = MainActivity.modes(panel, fps).get(pick);
@@ -382,7 +392,7 @@ public final class GameHost {
                 }
                 vote.set(true);
                 if (sampleAt == 0) sampleAt = now + 1000;
-                if (hz == 0.f && now >= sampleAt) {
+                if (hz == 0f && now >= sampleAt) {
                     hz = active.getRefreshRate();
                     Log.i("InterpHost", "Max sampled display " + id + " at " + hz + " Hz");
                     if (output != null) Player.rate(output.player, hz);

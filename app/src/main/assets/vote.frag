@@ -16,14 +16,20 @@ void main() {
             vec2 code = floor(votes.gb * 255.0 + 0.5);
             vec3 track = vec3(floor(code.x / 16.0), floor(mod(code.x, 16.0) / 2.0), floor(code.y / 2.0));
             votes.gb = mod(code, 2.0);
-            if (x < 2) trackL += track;
-            else trackR += track;
-            if (x < 2) left += votes;
-            else right += votes;
+            if (x < 2) {
+                trackL += track;
+            } else {
+                trackR += track;
+            }
+            if (x < 2) {
+                left += votes;
+            } else {
+                right += votes;
+            }
         }
     }
     vec4 total = left + right;
-    // Cap support at 18 sites per region. Traffic and labels can move on
+    // Cap support at 18 sites per region. Objects and labels can move on
     // both sides while most of the scenery between them stays stationary.
     float need = max(4.0, 0.42 * total.x);
     vec3 tracks = trackL + trackR;

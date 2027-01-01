@@ -19,7 +19,10 @@ void main() {
             vec2 g = vec2(b - a, c - a), h = vec2(d - c, d - b);
             float det = g.x * h.y - g.y * h.x;
             float score = det * det / (0.0001 + dot(g, g) + dot(h, h));
-            if (score > top) { best = offset; top = score; }
+            if (score > top) {
+                best = offset;
+                top = score;
+            }
         }
     }
     gl_FragColor = vec4((128.0 + best) / 255.0, 0.0, 1.0);

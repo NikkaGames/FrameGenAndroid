@@ -82,9 +82,13 @@ vec4 guide_uv(sampler2D flow, sampler2D front, highp sampler2D pose, vec2 uv, ve
     vec2 v = vec2(0.0), bend = vec2(0.0);
     if (model == pose_id) {
         vec2 at = vec2(0.5 * clamp(uv.x, 0.5 / 48.0, 1.0 - 0.5 / 48.0), uv.y);
-        v = pose_uv(pose, at); bend = pose_uv(pose, at + vec2(0.5, 0.0));
-    } else if (model == front_id) v = guide_v(front, uv, pixel, phase, true);
-    else if (model != fixed_id) v = guide_v(flow, uv, pixel, phase, false);
+        v = pose_uv(pose, at);
+        bend = pose_uv(pose, at + vec2(0.5, 0.0));
+    } else if (model == front_id) {
+        v = guide_v(front, uv, pixel, phase, true);
+    } else if (model != fixed_id) {
+        v = guide_v(flow, uv, pixel, phase, false);
+    }
     vec2 p = uv + bend - phase * v;
     return vec4(p, p + v);
 }
@@ -96,14 +100,17 @@ vec2 codeVec(vec2 move) {
                + 0.5 * clamp(a - 56.0, 0.0, 40.0) + 0.25 * clamp(a - 96.0, 0.0, 48.0)
                + 0.125 * clamp(a - 144.0, 0.0, 64.0) + max(a - 208.0, 0.0) / 24.0);
 }
+
 vec2 rawVec(vec2 v) {
     vec2 a = abs(v);
     return sign(v) * (min(a, 72.0) + 0.5 * clamp(a - 72.0, 0.0, 80.0) + 0.0625 * max(a - 152.0, 0.0));
 }
+
 vec2 unpackVec(vec2 v) {
     vec2 a = abs(v);
     return sign(v) * (min(a, 72.0) + 2.0 * clamp(a - 72.0, 0.0, 40.0) + 16.0 * max(a - 112.0, 0.0));
 }
+
 vec2 trials(vec2 v) { return sign(v) * (4.0 * min(abs(v), 10.0) + 16.0 * max(abs(v) - 10.0, 0.0)); }
 const float MIN_MOVE = -400.0, MAX_MOVE = 376.0;
 #else
@@ -111,10 +118,12 @@ const float MIN_MOVE = -400.0, MAX_MOVE = 376.0;
 vec2 readVec(vec2 code) {
     return code - 0.5 * clamp(code, -96.0, 96.0) + 3.0 * (code - clamp(code, -112.0, 112.0));
 }
+
 vec2 codeVec(vec2 v) {
     vec2 a = abs(v);
     return sign(v) * (2.0 * min(a, 48.0) + clamp(a - 48.0, 0.0, 16.0) + 0.25 * max(a - 64.0, 0.0));
 }
+
 vec2 rawVec(vec2 v) { return v; }
 vec2 unpackVec(vec2 v) { return v; }
 vec2 trials(vec2 v) { return 4.0 * v; }
@@ -125,11 +134,13 @@ const float MIN_MOVE = -128.0, MAX_MOVE = 124.0;
 vec4 pack_map(vec2 move, float weight) {
     return vec4((512.0 + vec3(clamp(4.0 * move, -511.0, 511.0), 1022.0 * weight - 511.0)) / 1023.0, 1.0);
 }
+
 vec3 read_map(vec4 cell) { return (cell.rgb * 1023.0 - 512.0) * vec3(0.25, 0.25, 1.0 / 1022.0); }
 #else
 vec4 pack_map(vec2 move, float weight) {
     return vec4((128.0 + vec3(codeVec(move), 254.0 * weight - 127.0)) / 255.0, 1.0);
 }
+
 vec3 read_map(vec4 cell) {
     vec3 code = cell.rgb * 255.0 - 128.0;
     return vec3(readVec(code.xy), code.z / 254.0);

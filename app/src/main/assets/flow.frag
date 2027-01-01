@@ -103,9 +103,13 @@ void main() {
             stride *= 0.5;
         }
         // Resolve single-pixel motion and match confidence from the original RGB frames.
-        if (all(equal(best, camera))) score = camCost;
-        else if (all(equal(best, pick))) score = seedCost;
-        else score = fineCost(best);
+        if (all(equal(best, camera))) {
+            score = camCost;
+        } else if (all(equal(best, pick))) {
+            score = seedCost;
+        } else {
+            score = fineCost(best);
+        }
         fine(vec2(0.0), best, score);
         vec2 base = best;
         fine(base + vec2(1.0, 0.0), best, score);
@@ -114,7 +118,10 @@ void main() {
         fine(base + vec2(0.0, 1.0), best, score);
         fine(base - vec2(0.0, 1.0), best, score);
         if (score > 0.002) {
-            if (seedCost < score) { best = pick; score = seedCost; }
+            if (seedCost < score) {
+                best = pick;
+                score = seedCost;
+            }
             if (score > 0.002) {
                 // The score already includes zero, the seed and the first four sampled vectors.
                 // Compare returned vectors because clamping can map several tiles to the same one.

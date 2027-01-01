@@ -26,7 +26,10 @@ float cost(vec2 shift) {
 
 void check(vec2 cand, vec2 seed, inout vec2 best, inout float err) {
     float next = cost(cand) + 0.001 * length(cand - seed);
-    if (next < err) { best = cand; err = next; }
+    if (next < err) {
+        best = cand;
+        err = next;
+    }
 }
 
 float detail(vec2 shift) {
@@ -43,7 +46,7 @@ float detail(vec2 shift) {
 }
 
 #ifdef LONG_PAIR
-// Fit the displacement at this tile from tracks in a 5 by 3 neighbourhood.
+// Fit the displacement at this tile from tracks in a 5 by 3 neighborhood.
 // Use trajectory midpoints because the regional field lives between the two images.
 vec2 fit_pan(vec2 seed) {
     const vec2 count = vec2(12.0, 6.0), origin = vec2(0.05, 0.20), span = vec2(0.90, 0.62);
@@ -103,11 +106,17 @@ void main() {
     vec2 global = seed;
     vec2 fit = fit_pan(seed);
     float trial = detail(fit);
-    if (trial < first + 0.018) { seed = fit; first = trial; }
+    if (trial < first + 0.018) {
+        seed = fit;
+        first = trial;
+    }
     vec2 turn = pose_uv(pose, uv) / pixel;
     if (length(turn) > 8.0) {
         trial = detail(turn);
-        if (trial < first) { seed = turn; first = trial; }
+        if (trial < first) {
+            seed = turn;
+            first = trial;
+        }
     }
     rg = (128.0 + codeVec(seed)) / 255.0;
 #endif
@@ -126,7 +135,7 @@ void main() {
         check(0.5 * seed, seed, best, err);
         check(1.5 * seed, seed, best, err);
         check(2.0 * seed, seed, best, err);
-        // Tracks are centred on the older image. Look up the surrounding source patches.
+        // Tracks are centered on the older image. Look up the surrounding source patches.
         vec2 pos = ((uv - 0.5 * seed * pixel) - vec2(0.05, 0.20)) / vec2(0.90, 0.62);
         vec2 cell = floor(pos * vec2(12.0, 6.0) - 0.5) + 0.5;
         follow(cell, seed, best, err);

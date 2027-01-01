@@ -61,7 +61,7 @@ public:
 };
 
 void vote_rate(ANativeWindow* window, float hz) {
-    // Public since API 30. The AIDE NDK ships API 28 headers.
+    // These functions are public since API 30, but the AIDE NDK ships API 28 headers.
     void* lib = dlopen("libnativewindow.so", RTLD_NOW);
     if (!lib) return;
     using SetRate = int32_t (*)(ANativeWindow*, float, int8_t);
@@ -82,7 +82,7 @@ public:
     Player(jobject ref, AAssetManager* assets, ASurfaceTexture* source, ANativeWindow* window,
            int w, int h, int fps, float hz, bool npu) : asset_ref(ref), assets(assets), source(source), window(window),
            width(w), height(h), automatic(fps == 0), game_fps(fps ? fps : 60), use_npu(npu), mode_hz(hz),
-           timing(new Timing(game_fps, hz > 0.f ? hz : game_fps)) {}
+           timing(new Timing(game_fps, hz > 0.0f ? hz : game_fps)) {}
     ~Player() {
         live = false;
         {
@@ -124,7 +124,7 @@ public:
 
     void stats(char* buf, size_t size) const {
         float rate = Timing::limit(mode_hz.load(std::memory_order_relaxed));
-        if (rate == 0.f) {
+        if (rate == 0.0f) {
             std::snprintf(buf, size, "Waiting for the display refresh rate");
             return;
         }
@@ -148,11 +148,11 @@ private:
     std::atomic<int> detected{0};
     int observed = 0;
     std::atomic<bool> use_npu;
-    std::atomic<float> mode_hz, panel_hz{0.f};
+    std::atomic<float> mode_hz, panel_hz{0.0f};
     std::atomic<int> scale{0};
     std::atomic<int> meter_fd{-1};
     std::unique_ptr<Hud> hud;
-    float applied = 0.f, physical = 0.f;
+    float applied = 0.0f, physical = 0.0f;
     std::unique_ptr<Timing> timing;
     std::thread worker;
     std::mutex lock;
@@ -166,7 +166,7 @@ private:
     int64_t count_at = 0, last_hud = 0;
     int early = 0, pairs = 0, holds = 0, jumps = 0;
     int last_pct = 0;
-    Sample shown{-1, -1, 1.f}, field{-1, -1, 0.f};
+    Sample shown{-1, -1, 1.0f}, field{-1, -1, 0.0f};
     int real = 0, made = 0, sent = 0, calls = 0, planned = 0, out_w = 0, out_h = 0;
     std::atomic<int> real_rate{0}, gen_rate{0}, out_rate{0}, hz{0};
 
@@ -189,7 +189,7 @@ private:
     }
 
     bool set_input(int fps, float mode, float panel) {
-        const float target = mode > 0.f ? mode : fps;
+        const float target = mode > 0.0f ? mode : fps;
         Timing next(fps, target);
         next.set_rate(target, panel);
         const bool resume = field.newer >= 0 && timing->retune(next);
@@ -198,9 +198,11 @@ private:
                 // Detach the external texture before attaching the other shader pipeline.
                 gpu.reset();
                 gpu.reset(new Gpu(assets, source, width, height, fps, use_npu.load()));
-            } else gpu->reset();
+            } else {
+                gpu->reset();
+            }
             timing.reset(new Timing(next));
-            shown = field = {-1, -1, 0.f};
+            shown = field = {-1, -1, 0.0f};
         }
         game_fps = fps;
         __android_log_print(ANDROID_LOG_INFO, "InterpPace", "Detected %d FPS input", fps);
@@ -217,7 +219,7 @@ private:
         gpu->set_npu(assets, use_npu.load(std::memory_order_relaxed));
         float mode = mode_hz.load(std::memory_order_relaxed);
         float panel = panel_hz.load(std::memory_order_relaxed);
-        if (mode > 0.f && (mode != applied || panel != physical)) {
+        if (mode > 0.0f && (mode != applied || panel != physical)) {
             const float rate = Timing::limit(mode);
             timing->set_rate(mode, panel);
             if (mode != applied) vote_rate(window, rate);
@@ -244,7 +246,7 @@ private:
             // A SurfaceTexture can replace a waiting buffer without a second notification.
             // Drain it between swaps when output callbacks could hide a faster producer.
             const int scans = hz.load(std::memory_order_relaxed);
-            sample_in.store((mode > 0.f && mode <= game_fps * 1.1f) ||
+            sample_in.store((mode > 0.0f && mode <= game_fps * 1.1f) ||
                             (scans > 0 && scans <= game_fps * 1.1f), std::memory_order_relaxed);
         }
         // A fresh automatic session has no measured input interval yet.
@@ -277,12 +279,14 @@ private:
                 ++pairs;
                 field = frame;
             }
-            const float rate = Timing::limit(panel > 0.f ? std::min(mode, panel) : mode);
+            const float rate = Timing::limit(panel > 0.0f ? std::min(mode, panel) : mode);
             gpu->draw(a, b, frame.phase, w, h, std::lround(rate) >= 3 * game_fps);
             if (pct) {
                 if (!hud) hud.reset(new Hud(assets, meter_fd.load()));
                 hud->draw(w, h, pct, out_rate.load(), detected.load(), gpu->npu_use(), now);
-            } else if (hud) hud.reset();
+            } else if (hud) {
+                hud.reset();
+            }
             if (!eglSwapBuffers(egl->display, egl->surface))
                 throw std::runtime_error("Could not present a game frame");
             last_hud = now;
@@ -298,7 +302,7 @@ private:
                 if (generated) ++made;
             }
         }
-        Sample next{frame.newer, timing->next(frame.newer), 0.f};
+        Sample next{frame.newer, timing->next(frame.newer), 0.0f};
         if (blend && next.newer >= 0) gpu->prepare(next, timing->split());
         if (!count_at) count_at = now;
         if (now - count_at >= 1000000000LL) {
@@ -308,7 +312,8 @@ private:
             out_rate = std::lround(sent / sec);
             hz = std::lround(calls / sec);
             __android_log_print(ANDROID_LOG_DEBUG, "InterpPace",
-                "%dx%d: %d callbacks, %ld scheduled, %d captured, %d generated, %d submitted per second, %d/%d motion pairs prepared early, %d holds bridged, %d large steps retimed",
+                "%dx%d: %d callbacks, %ld scheduled, %d captured, %d generated, %d submitted per second, "
+                "%d/%d motion pairs prepared early, %d holds bridged, %d large steps retimed",
                 out_w, out_h, hz.load(), std::lround(planned / sec), real_rate.load(),
                 gen_rate.load(), out_rate.load(), early, pairs, holds, jumps);
             count_at = now;
@@ -334,10 +339,11 @@ private:
             AChoreographer_postFrameCallback(clock, tick, this);
             while (live) {
                 const int event = ALooper_pollOnce(-1, nullptr, nullptr, nullptr);
-                if (event == ALOOPER_POLL_ERROR)
+                if (event == ALOOPER_POLL_ERROR) {
                     fail("Render looper failed");
-                else if (event == ALOOPER_POLL_WAKE && live && sample_in.load(std::memory_order_relaxed))
+                } else if (event == ALOOPER_POLL_WAKE && live && sample_in.load(std::memory_order_relaxed)) {
                     latch();
+                }
             }
         } catch (const std::exception& e) {
             fail(e.what());
@@ -359,7 +365,7 @@ Java_ge_nikka_interp_Player_start(JNIEnv* env, jclass, jobject res, jobject inpu
     std::unique_ptr<ANativeWindow, decltype(&ANativeWindow_release)> window(
             output ? ANativeWindow_fromSurface(env, output) : nullptr, ANativeWindow_release);
     if (!assets || !source || !window || w <= 0 || h <= 0 || (fps != 0 && (fps < 20 || fps > 185)) ||
-            !(target >= 0.f && std::isfinite(target))) {
+            !(target >= 0.0f && std::isfinite(target))) {
         if (!env->ExceptionCheck())
             env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), "Invalid render surface or rate");
         return 0;
@@ -411,7 +417,7 @@ Java_ge_nikka_interp_Player_arrived(JNIEnv*, jclass, jlong handle) {
 
 extern "C" JNIEXPORT void JNICALL
 Java_ge_nikka_interp_Player_rate(JNIEnv* env, jclass, jlong handle, jfloat hz) {
-    if (!(hz > 0.f && std::isfinite(hz))) {
+    if (!(hz > 0.0f && std::isfinite(hz))) {
         env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), "Invalid output refresh rate");
         return;
     }
@@ -420,7 +426,7 @@ Java_ge_nikka_interp_Player_rate(JNIEnv* env, jclass, jlong handle, jfloat hz) {
 
 extern "C" JNIEXPORT void JNICALL
 Java_ge_nikka_interp_Player_panel(JNIEnv* env, jclass, jlong handle, jfloat hz) {
-    if (!(hz > 0.f && std::isfinite(hz))) {
+    if (!(hz > 0.0f && std::isfinite(hz))) {
         env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), "Invalid panel refresh rate");
         return;
     }

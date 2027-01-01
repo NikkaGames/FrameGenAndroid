@@ -21,7 +21,10 @@ float cost(Patch a, Patch b) {
 
 void check(sampler2D dst, Patch src, vec2 v, vec2 x, vec2 y, inout vec2 best, inout float err) {
     float rank = cost(src, patch_at(dst, uv + v * pixel, x, y)) + 0.00009 * length(v);
-    if (rank + 0.00035 < err) { best = v; err = rank; }
+    if (rank + 0.00035 < err) {
+        best = v;
+        err = rank;
+    }
 }
 
 vec2 track(Patch p, sampler2D dst, vec2 x, vec2 y, vec2 pan, vec2 region, float still) {
@@ -32,7 +35,10 @@ vec2 track(Patch p, sampler2D dst, vec2 x, vec2 y, vec2 pan, vec2 region, float 
     float err = all(equal(pan, vec2(0.0))) ? still :
                 cost(p, patch_at(dst, predicted, x, y)) + 0.00009 * length(pan);
     if (err < 0.004) return best;
-    if (still + 0.00035 < err) { best = vec2(0.0); err = still; }
+    if (still + 0.00035 < err) {
+        best = vec2(0.0);
+        err = still;
+    }
     if (any(notEqual(region, pan)) && any(notEqual(region, vec2(0.0))))
         check(dst, p, region, x, y, best, err);
     if (err > 0.014) {
@@ -47,7 +53,10 @@ vec2 track(Patch p, sampler2D dst, vec2 x, vec2 y, vec2 pan, vec2 region, float 
                 float rank = 0.50 * diff(p.mid, texture2D(dst, at));
                 rank += 0.25 * (diff(p.right, texture2D(dst, at + x)) + diff(p.top, texture2D(dst, at + y)));
                 rank += 0.00013 * length(v);
-                if (rank < score) { broad = v; score = rank; }
+                if (rank < score) {
+                    broad = v;
+                    score = rank;
+                }
             }
         }
         check(dst, p, broad, x, y, best, err);

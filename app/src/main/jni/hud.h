@@ -20,7 +20,11 @@ public:
 
 private:
     struct Color { unsigned char r, g, b, a; };
-    struct Vertex { float x, y, u, v; Color color; };
+    struct Vertex {
+        float x, y, u, v;
+        Color color;
+    };
+
     static constexpr int width = 344, height = 193, samples = 150;
     Meter meter;
     GLuint prog, tex;

@@ -18,25 +18,30 @@ abstract class Page extends Activity {
     static final int INK = 0xffeef5f2, MUTED = 0xffb0c0c0, MINT = 0xff9ce4ce;
 
     int dp(float n) { return Math.round(n * getResources().getDisplayMetrics().density); }
+
     LinearLayout column() {
         LinearLayout v = new LinearLayout(this);
         v.setOrientation(LinearLayout.VERTICAL);
         return v;
     }
+
     LinearLayout row() {
         LinearLayout v = new LinearLayout(this);
         v.setGravity(Gravity.CENTER_VERTICAL);
         return v;
     }
+
     GradientDrawable shape(int color, int radius) {
         GradientDrawable d = new GradientDrawable();
         d.setColor(color);
         d.setCornerRadius(dp(radius));
         return d;
     }
+
     Drawable press(int color, int radius) {
         return new RippleDrawable(ColorStateList.valueOf(0x309ce4ce), shape(color, radius), null);
     }
+
     TextView type(String text, int size, int color, boolean medium) {
         TextView v = new TextView(this);
         v.setTextSize(size);
@@ -45,6 +50,7 @@ abstract class Page extends Activity {
         v.setTypeface(Typeface.create(medium ? "sans-serif-medium" : "sans-serif", Typeface.NORMAL));
         return v;
     }
+
     TextView action(String text, boolean fill) {
         TextView v = type(text, 14, MINT, true);
         v.setGravity(Gravity.CENTER);
@@ -54,12 +60,15 @@ abstract class Page extends Activity {
         v.setFocusable(true);
         return v;
     }
+
     void gap(LinearLayout box, int size) { box.addView(new View(this), 1, dp(size)); }
+
     void rule(LinearLayout box) {
         View line = new View(this);
         line.setBackgroundColor(LINE);
         box.addView(line, -1, dp(1));
     }
+
     LinearLayout card(LinearLayout box, String heading) {
         TextView title = type(heading, 14, MUTED, true);
         title.setAccessibilityHeading(true);
@@ -71,6 +80,7 @@ abstract class Page extends Activity {
         box.addView(view);
         return view;
     }
+
     LinearLayout content(int maxWidth) {
         FrameLayout page = new FrameLayout(this);
         page.setBackgroundColor(BG);

@@ -201,8 +201,11 @@ public final class RootSide {
                     } catch (LinkageError e) {
                         android.util.Log.w("Interp", "Root HUD sensors unavailable", e);
                     } finally {
-                        try { meter.close(); }
-                        catch (IOException e) { android.util.Log.d("Interp", "Meter descriptor already closed", e); }
+                        try {
+                            meter.close();
+                        } catch (IOException e) {
+                            android.util.Log.d("Interp", "Meter descriptor already closed", e);
+                        }
                     }
                 }
             }, "Interp-meter");

@@ -4,7 +4,7 @@ uniform vec2 pixel;
 
 const vec3 luma = vec3(0.25, 0.5, 0.25);
 
-// Score a surface only where following it reveals a different colour in both captures.
+// Score a surface only where following it reveals a different color in both captures.
 float vote(vec2 at, vec2 span, vec2 cam) {
     vec2 p = at - span, q = at + span;
     if (any(lessThan(min(p, q), 0.5 * pixel)) || any(greaterThan(max(p, q), 1.0 - 0.5 * pixel))) return 0.0;

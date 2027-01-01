@@ -31,7 +31,10 @@ void refine(vec2 base, int scanned, vec2 first, vec2 second, vec3 a, vec3 b, vec
             // All three searches use integer displacements. An overlap has already faced the same score test.
             if ((scanned > 0 && in_box(shift, first)) || (scanned > 1 && in_box(shift, second))) continue;
             float cost = detail(shift, a, b, c, e);
-            if (cost < score) { score = cost; best = shift; }
+            if (cost < score) {
+                score = cost;
+                best = shift;
+            }
         }
     }
 }
@@ -41,15 +44,20 @@ void rank(vec2 bytes, float row, inout vec2 best, inout vec2 alt, inout float sc
     float cost = mod(bytes.x, 4.0) * 256.0 + bytes.y;
     vec2 shift = trials(vec2(index - 18.0, row));
     if (cost < score) {
-        second = score; alt = best; score = cost; best = shift;
+        second = score;
+        alt = best;
+        score = cost;
+        best = shift;
     } else if (cost < second) {
-        second = cost; alt = shift;
+        second = cost;
+        alt = shift;
     }
 }
 
 void seeds(out vec2 best, out vec2 alt) {
     float score = 1024.0, second = 1024.0;
-    best = vec2(0.0); alt = vec2(0.0);
+    best = vec2(0.0);
+    alt = vec2(0.0);
     for (int y = -18; y <= 18; ++y) {
         vec4 bytes = floor(texture2D(rows, uv + vec2(float(y) * lane, 0.0)) * 255.0 + 0.5);
         rank(bytes.rg, float(y), best, alt, score, second);
@@ -81,10 +89,16 @@ void main() {
             for (int x = -1; x <= 1; ++x) {
                 vec2 shift = 8.0 * vec2(float(x), float(y));
                 float trial = detail(shift, a, b, c, e);
-                if (trial < cost) { cost = trial; nearVec = shift; }
+                if (trial < cost) {
+                    cost = trial;
+                    nearVec = shift;
+                }
             }
         }
-        if (cost < score) { score = cost; best = nearVec; }
+        if (cost < score) {
+            score = cost;
+            best = nearVec;
+        }
         if (score > 0.002) refine(nearVec, 2, base, alt, a, b, c, e, best, score);
     }
     gl_FragColor = vec4((128.0 + rawVec(best)) / 255.0, 0.0, 1.0);

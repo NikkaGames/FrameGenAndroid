@@ -35,7 +35,7 @@ void tryCell(vec2 cell, inout vec4 field, inout mediump vec3 a, inout mediump ve
     mediump vec3 cb = texture2D(newer, q).rgb;
     mediump float cost = diff(ca, cb);
     if (cost + 0.008 < error) {
-        // An isolated colour match can pull a letter stroke or a glove onto the wall behind it.
+        // An isolated color match can pull a thin foreground feature onto the background behind it.
         vec2 dx = vec2(2.0, 1.0) * pixel, dy = vec2(-1.0, 2.0) * pixel;
         float patch = diff(texture2D(older, p + dx).rgb, texture2D(newer, q + dx).rgb)
                     + diff(texture2D(older, p + dy).rgb, texture2D(newer, q + dy).rgb);
@@ -58,8 +58,12 @@ vec4 compose(mediump vec3 rgb, mediump vec4 layer, float model, float weight, fl
     local_v = move;
 #endif
     // Five-bit source weights share the guide alpha channel with the dominant motion model.
-    if (layer.a > 0.80) { model = front_id; weight = fg_mix; }
-    else if (layer.a > 0.12) model = mixed_id;
+    if (layer.a > 0.80) {
+        model = front_id;
+        weight = fg_mix;
+    } else if (layer.a > 0.12) {
+        model = mixed_id;
+    }
     float code = (32.0 * model + floor(31.0 * weight + 0.5)) / 255.0;
     return vec4(mix(rgb, layer.rgb, layer.a), guide_out ? code : 1.0);
 #else
@@ -73,7 +77,7 @@ vec4 compose(mediump vec3 rgb, mediump vec4 layer, float model, float weight, fl
 vec4 shade(mediump vec3 rawA, mediump vec3 rawB, out bool swept) {
     float model = flow_id, fg_mix = phase;
     swept = false;
-    // The flow field is centred halfway between the two real frames.
+    // The flow field is centered halfway between the two real frames.
     vec2 mid = uv;
     vec4 field = texture2D(flow, uv);
     if (phase != 0.5) {
@@ -89,7 +93,7 @@ vec4 shade(mediump vec3 rawA, mediump vec3 rawB, out bool swept) {
     mediump vec3 a = texture2D(older, p).rgb, b = texture2D(newer, q).rgb;
     mediump float error = diff(a, b);
 #ifdef LONG_PAIR
-    // At depth boundaries the filtered tile field can fall between the weapon and the camera motion.
+    // At depth boundaries, the filtered tile field can fall between the foreground and the camera motion.
     vec2 map_uv = vec2(0.5 * clamp(uv.x, 0.5 / 48.0, 1.0 - 0.5 / 48.0), uv.y);
     vec2 turn = pose_uv(pose, map_uv);
     if (length(turn / pixel) > 8.0) {
@@ -104,7 +108,10 @@ vec4 shade(mediump vec3 rawA, mediump vec3 rawB, out bool swept) {
             float patch = diff(texture2D(older, cp + x).rgb, texture2D(newer, cq + x).rgb)
                         + diff(texture2D(older, cp + y).rgb, texture2D(newer, cq + y).rgb);
             if (gap + 0.5 * patch < (same ? 0.044 : 0.025) + error) {
-                p = cp; q = cq; a = ca; b = cb;
+                p = cp;
+                q = cq;
+                a = ca;
+                b = cb;
                 pivot += bend;
                 mid = uv + bend + (0.5 - phase) * turn;
                 field = vec4(turn / pixel, colorKey(mix(ca, cb, phase)));
@@ -191,11 +198,14 @@ vec4 shade(mediump vec3 rawA, mediump vec3 rawB, out bool swept) {
         bool right_ok = all(greaterThanEqual(fq, margin)) && all(lessThanEqual(fq, 1.0 - margin));
         if (!left_ok || !right_ok) {
             swept = false;
-            if (left_ok != right_ok) w = right_ok ? 1.0 : 0.0;
-            else cover = 0.0;
+            if (left_ok != right_ok) {
+                w = right_ok ? 1.0 : 0.0;
+            } else {
+                cover = 0.0;
+            }
         }
         if (!swept && diff(rawA, rawB) < 0.008) {
-            // An edge that also matches its stationary neighbours can belong to an on-screen control.
+            // An edge that also matches its stationary neighbors can belong to an on-screen control.
             vec2 dx = vec2(3.0, 1.0) * pixel, dy = vec2(-1.0, 3.0) * pixel;
             vec3 ax = texture2D(older, uv + dx).rgb, bx = texture2D(newer, uv + dx).rgb;
             vec3 ay = texture2D(older, uv + dy).rgb, by = texture2D(newer, uv + dy).rgb;
@@ -209,7 +219,7 @@ vec4 shade(mediump vec3 rawA, mediump vec3 rawB, out bool swept) {
 #endif
     if (!direct && error < 0.052 && diff(rawA, rawB) < 0.012 &&
         min(diff(a, rawA), diff(b, rawB)) > 0.055 && length(field.rg) > 2.0) {
-        // The same piece of wall can be visible in both captures while an object crosses it between them.
+        // The same background can be visible in both captures while an object crosses it between them.
         mediump vec3 da = a - texture2D(newer, p).rgb, db = b - texture2D(older, q).rgb;
         float reveal = dot(abs(da) + abs(db) - abs(da - db), vec3(0.125, 0.25, 0.125));
         if (reveal > 0.052 + 1.5 * error) {
@@ -226,7 +236,7 @@ vec4 shade(mediump vec3 rawA, mediump vec3 rawB, out bool swept) {
     }
     mediump vec3 delta = abs(rawA - rawB);
     if (!swept && max(max(delta.r, delta.g), delta.b) < 0.002) {
-        // A stationary overlay and a facade moving by one window spacing can agree at the same pixel.
+        // A stationary overlay and a repeating pattern that moved by one period can agree at the same pixel.
         bool crossing = error < 0.05 && min(diff(a, rawA), diff(b, rawB)) > 0.03;
         vec2 span = field.rg * pixel;
         if (!crossing || (max(diff(texture2D(newer, p).rgb, rawB), diff(texture2D(older, q).rgb, rawA)) > 0.04 &&
@@ -284,13 +294,13 @@ vec4 shade(mediump vec3 rawA, mediump vec3 rawB, out bool swept) {
     } else if (fromA != fromB) {
         weight = fromB ? 1.0 : 0.0;
     } else if (error > 0.05) {
-        // At occlusions favour the source that resembles the surface which supplied the vector.
+        // At occlusions, favor the source that resembles the surface which supplied the vector.
         mediump float bias = dot(abs(colorKey(b) - field.ba) - abs(colorKey(a) - field.ba), vec2(1.0));
         mediump float cut = clamp(0.58 + 1.5 * bias, 0.16, 0.84);
         weight = mix(phase, smoothstep(cut - 0.12, cut + 0.12, phase), smoothstep(0.05, 0.18, error));
     }
 #if defined(LONG_PAIR) && defined(GL_OES_standard_derivatives)
-    // A neighbouring motion vector can belong to a surface with a different edge direction.
+    // A neighboring motion vector can belong to a surface with a different edge direction.
     if (fromA && fromB && error < 0.075 && max(edge_grad.x, edge_grad.y) > 0.0016 &&
         all(lessThan(abs(field.rg - edge_vec), vec2(1.0)))) {
         mediump vec3 ca = edge_rgb(older, p, texel, edge_dir, a), cb = edge_rgb(newer, q, texel, edge_dir, b);
@@ -307,7 +317,7 @@ uniform bool has_mask;
 uniform sampler2D mixture, region, camera;
 
 vec4 recover(vec3 base, mediump vec3 raw_a, mediump vec3 raw_b, vec4 mass, bool covered) {
-    // Preserve stationary HUD edges when a neighbouring game pixel moves.
+    // Preserve stationary HUD edges when a neighboring game pixel moves.
     if (!covered && diff(raw_a, raw_b) < 0.012) {
         vec2 dx = vec2(3.0, 1.0) * pixel, dy = vec2(-1.0, 3.0) * pixel;
         vec3 ax = texture2D(older, uv + dx).rgb, ay = texture2D(older, uv + dy).rgb;
@@ -357,7 +367,7 @@ vec4 recover(vec3 base, mediump vec3 raw_a, mediump vec3 raw_b, vec4 mass, bool 
     float trust = smoothstep(0.16, 0.81, mass.a);
     trust *= 1.0 - alpha * smoothstep(0.024, 0.14, fg_err);
 
-    // Agreement between the two real observations survives a low-confidence neighbouring cell.
+    // Agreement between the two real observations survives a low-confidence neighboring cell.
     float both = 1.0 - smoothstep(0.015, 0.062, bg_err);
     float from_bg = min(diff(base, a), diff(base, b));
     float clear = both * smoothstep(0.014, 0.085, min(fg_err, from_bg) - bg_err);
@@ -423,7 +433,10 @@ vec4 encode_rgb(vec4 base, vec3 raw_a, vec3 raw_b) {
 #endif
     float steps = pan ? 127.0 : 31.0;
     if (model == mixed_id || fit.cost > (pan ? 0.012 : 0.035)) {
-        if (model == mixed_id) { model = flow_id; fit.model = flow_id; }
+        if (model == mixed_id) {
+            model = flow_id;
+            fit.model = flow_id;
+        }
         if (!pan) fit_rgb(base.rgb, a, b, fit.move, model, steps, fit);
         fit_rgb(base.rgb, raw_a, raw_b, vec2(0.0), fixed_id, steps, fit);
 #ifdef PAIR_VIEW

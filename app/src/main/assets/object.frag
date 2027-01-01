@@ -5,7 +5,10 @@ uniform highp sampler2D picks;
 
 void trial(vec2 v, vec2 cam, inout vec2 best, inout float score) {
     float next = score_at(uv, v, cam);
-    if (next > score) { score = next; best = v; }
+    if (next > score) {
+        score = next;
+        best = v;
+    }
 }
 
 void main() {
@@ -13,10 +16,16 @@ void main() {
     vec2 cam;
 #ifdef GROUP_PICK
     vec4 key = texture2D(picks, uv);
-    if (key.a > 0.5) { gl_FragColor = empty; return; }
+    if (key.a > 0.5) {
+        gl_FragColor = empty;
+        return;
+    }
     cam = readVec(texture2D(camera, vec2(0.5)).rg * 255.0 - 128.0) * pixel;
 #else
-    if (!active_at(uv, cam)) { gl_FragColor = empty; return; }
+    if (!active_at(uv, cam)) {
+        gl_FragColor = empty;
+        return;
+    }
 #endif
     vec2 best = vec2(0.0);
     float score = 0.0;

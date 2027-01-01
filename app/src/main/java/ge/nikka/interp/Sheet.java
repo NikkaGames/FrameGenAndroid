@@ -34,11 +34,12 @@ final class Sheet extends Dialog {
         w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         w.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         w.setWindowAnimations(R.style.SheetMotion);
-        w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE |
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         WindowManager.LayoutParams a = w.getAttributes();
         a.width = Math.min(page.getResources().getDisplayMetrics().widthPixels, page.dp(580));
         a.height = -2;
-        a.dimAmount = .55f;
+        a.dimAmount = 0.55f;
         w.setAttributes(a);
         setCanceledOnTouchOutside(true);
     }

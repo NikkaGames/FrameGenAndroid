@@ -29,7 +29,10 @@ mat3 project(float id, out bool valid) {
     mat3 inv = mat3(vec3(1.0, 0.0, 0.0), vec3(0.0, ar, 0.0), vec3(-0.5, -0.5 * ar, f));
     vec3 a = normalize(inv * vec3(old, 1.0)), b = normalize(inv * vec3(next, 1.0));
     float den = dot(a.xz, a.xz), rad = den - b.x * b.x;
-    if (rad < 0.01) { valid = false; return mat3(1.0); }
+    if (rad < 0.01) {
+        valid = false;
+        return mat3(1.0);
+    }
     float z = sqrt(rad);
     vec2 yaw = vec2(a.x * b.x + a.z * z, a.z * b.x - a.x * z) / den;
     vec2 pitch = vec2(a.y * b.y + z * b.z, z * b.y - a.y * b.z) / (a.y * a.y + rad);
@@ -69,9 +72,12 @@ vec4 fit_pose(mat3 seed) {
             vec2 b = 2.0 * obs - 1.0, delta = b - p.xy;
             vec3 wp = w * p;
             gram += w * outer3(p);
-            sx += wp * delta.x; sy += wp * delta.y;
-            xx += wp * (p.x * b.x); xy += wp * (p.y * b.x);
-            yx += wp * (p.x * b.y); yy += wp * (p.y * b.y);
+            sx += wp * delta.x;
+            sy += wp * delta.y;
+            xx += wp * (p.x * b.x);
+            xy += wp * (p.y * b.x);
+            yx += wp * (p.x * b.y);
+            yy += wp * (p.y * b.y);
             den += w * dot(b, b) * vec3(p.x * p.x, p.x * p.y, p.y * p.y);
             bias += w * dot(b, delta) * p.xy;
         }

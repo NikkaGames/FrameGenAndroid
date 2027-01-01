@@ -66,12 +66,15 @@ public final class PlaySvc extends Service implements RootLink.Monitor, SharedPr
     }
 
     public void ready(int display) { status("Waiting for game frames"); }
+
     public void onSharedPreferenceChanged(SharedPreferences prefs, String name) {
         if (("overlay".equals(name) || "npu".equals(name)) && link != null)
             link.settings(prefs.getInt("overlay", MainActivity.HUD_SIZE), prefs.getBoolean("npu", true));
     }
+
     public void status(String text) { notes.notify(NOTICE, notice(text)); }
     public void ended() { stopSelf(); }
+
     public void failed(String reason) {
         Log.e("Interp", reason);
         Toast.makeText(this, "Frame generation ended. " + reason, Toast.LENGTH_LONG).show();

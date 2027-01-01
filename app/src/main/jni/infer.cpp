@@ -84,7 +84,7 @@ struct Android : Engine {
         add(4, grid);
         check(ANeuralNetworksModel_setOperandValue(graph, kernels, taps.data(), taps.size() * sizeof(float)));
         check(ANeuralNetworksModel_setOperandValue(graph, offsets, bias.data(), bias.size() * sizeof(float)));
-        ANeuralNetworksOperandType scalar{ANEURALNETWORKS_INT32, 0, nullptr, 0.f, 0};
+        ANeuralNetworksOperandType scalar{ANEURALNETWORKS_INT32, 0, nullptr, 0.0f, 0};
         int idx = none;
         for (int v : {int(ANEURALNETWORKS_FUSED_NONE), int(ANEURALNETWORKS_PADDING_VALID), 1, block}) {
             check(ANeuralNetworksModel_addOperand(graph, &scalar));
@@ -139,8 +139,15 @@ using Handle = void*;
 // The first two members of LiteRT's public TfLiteContext and TfLiteDelegate C interfaces.
 // Observe the execution plan around the HTP delegate's own Prepare call.
 struct Plan { int size; };
-struct Context { size_t tensors; int (*plan)(Context*, Plan**); };
-struct Delegate { void* data; int (*prepare)(Context*, Delegate*); };
+struct Context {
+    size_t tensors;
+    int (*plan)(Context*, Plan**);
+};
+
+struct Delegate {
+    void* data;
+    int (*prepare)(Context*, Delegate*);
+};
 int (*htp_prep)(Context*, Delegate*) = nullptr;
 bool delegated = false;
 
@@ -199,7 +206,8 @@ struct Qnn : Engine {
         del_ctx = symbol<void (*)(Handle)>(rt, "TfLiteInterpreterDelete");
         del_net = symbol<void (*)(Handle)>(rt, "TfLiteModelDelete");
         del_opts = symbol<void (*)(Handle)>(rt, "TfLiteInterpreterOptionsDelete");
-        auto create = symbol<Handle (*)(const char**, const char**, size_t, void (*)(const char*))>(plugin, "tflite_plugin_create_delegate");
+        auto create = symbol<Handle (*)(const char**, const char**, size_t, void (*)(const char*))>(
+                plugin, "tflite_plugin_create_delegate");
         // Mode 4 votes for power saving during inference and releases the vote afterwards.
         const char* keys[] = {"backend_type", "library_path", "htp_precision", "htp_performance_mode", "skel_library_dir"};
         const char* vals[] = {"htp", backend.c_str(), "1", "4", skels.c_str()};

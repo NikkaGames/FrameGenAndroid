@@ -11,7 +11,7 @@ import android.view.Surface;
 import java.io.IOException;
 
 final class GameDisp {
-    // The same external-provider Binder protocol used by Android's content command.
+    // Uses the external provider protocol of Android's content command.
     static Bundle acquire(String key, int user) throws Exception {
         Class<?> api = Class.forName("android.app.IActivityManager");
         Object am = Class.forName("android.app.ActivityManager").getMethod("getService").invoke(null);

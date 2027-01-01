@@ -70,7 +70,7 @@ class Builder:
 
 def build():
     # A one-hot square kernel copies every shift of the padded image into its own channel.
-    # On Hexagon V81, kernels that were long in only one direction returned zeros.
+    # Hexagon V81 returns zeros for kernels that are long in only one direction.
     taps = [float(step == SIDE * y + x) for step in range(STEPS) for y in range(SIDE) for x in range(SIDE)]
     weights = [b"", struct.pack("<%df" % len(taps), *taps), bytes(4 * STEPS)]
     wide = [1, HEIGHT, WIDTH, STEPS]

@@ -43,7 +43,10 @@ struct Hints::State {
         uint64_t queued = 0;
         bool busy = false;
     } slots[Timing::slots];
-    struct Result { uint64_t a = 0, b = 0; match::Motion data{}; };
+    struct Result {
+        uint64_t a = 0, b = 0;
+        match::Motion data{};
+    };
     Result results[Timing::slots];
     uint64_t current[Timing::slots]{}, serial = 0;
     std::atomic<bool> online{false}, starting{false};
@@ -92,7 +95,10 @@ struct Hints::State {
         char root[] = "ANDROID_ROOT=/system", data[] = "ANDROID_DATA=/data";
         char* env[] = {paths, root, data, nullptr};
         rlimit files{};
-        if (getrlimit(RLIMIT_NOFILE, &files)) { close(ends[1]); return; }
+        if (getrlimit(RLIMIT_NOFILE, &files)) {
+            close(ends[1]);
+            return;
+        }
         pid_t child = fork();
         if (!child) {
             prctl(PR_SET_PDEATHSIG, SIGKILL);
@@ -158,7 +164,10 @@ struct Hints::State {
                 slot->busy = false;
             }
             if (!online) break;
-            if (!ready) { previous = 0; continue; }
+            if (!ready) {
+                previous = 0;
+                continue;
+            }
             if (previous && previous + 1 == id) {
                 Result result{previous, id, {}};
                 if (!match::send_all(fd, &pair, sizeof(pair)) ||
@@ -178,7 +187,10 @@ struct Hints::State {
         release(display, slot.fence);
         slot.fence = EGL_NO_SYNC_KHR;
         if (ready == EGL_TIMEOUT_EXPIRED_KHR) return false;
-        if (ready != EGL_CONDITION_SATISFIED_KHR) { online = false; return false; }
+        if (ready != EGL_CONDITION_SATISFIED_KHR) {
+            online = false;
+            return false;
+        }
         void* addr = nullptr;
         if (AHardwareBuffer_lock(slot.buffer, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, -1, nullptr, &addr)) {
             online = false;
@@ -187,7 +199,10 @@ struct Hints::State {
         auto src = static_cast<const uint8_t*>(addr);
         for (int y = 0; y < match::height; ++y) for (int x = 0; x < match::width; ++x)
             pixels[y * match::width + x] = src[4 * (y * slot.stride + x)];
-        if (AHardwareBuffer_unlock(slot.buffer, nullptr)) { online = false; return false; }
+        if (AHardwareBuffer_unlock(slot.buffer, nullptr)) {
+            online = false;
+            return false;
+        }
         return true;
     }
 
@@ -264,7 +279,11 @@ void Hints::copy(int i, GLuint texture, GLuint blit, bool blend) {
         if (slot.busy) return;
         slot.busy = true;
     }
-    if (!slot.target && !s.storage(slot)) { s.failed = true; s.halt(); return; }
+    if (!slot.target && !s.storage(slot)) {
+        s.failed = true;
+        s.halt();
+        return;
+    }
     glBindFramebuffer(GL_FRAMEBUFFER, slot.target);
     glViewport(0, 0, match::width, match::height);
     glUseProgram(blit);
@@ -272,7 +291,11 @@ void Hints::copy(int i, GLuint texture, GLuint blit, bool blend) {
     glBindTexture(GL_TEXTURE_2D, texture);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     slot.fence = s.fence(s.display, EGL_SYNC_FENCE_KHR, nullptr);
-    if (slot.fence == EGL_NO_SYNC_KHR) { s.failed = true; s.halt(); return; }
+    if (slot.fence == EGL_NO_SYNC_KHR) {
+        s.failed = true;
+        s.halt();
+        return;
+    }
     {
         std::lock_guard<std::mutex> guard(s.lock);
         slot.queued = id;

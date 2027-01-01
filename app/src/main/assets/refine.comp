@@ -13,7 +13,10 @@ void offer(int base, int i, inout int best, inout float err, inout bool unsure) 
             all(lessThan(abs(move - moves[base + best]), vec2(0.25)))) return;
     float next = scores[base + i];
     unsure = unsure || close_to(next + 0.0015, err);
-    if (next + 0.0015 < err) { best = i; err = next; }
+    if (next + 0.0015 < err) {
+        best = i;
+        err = next;
+    }
 }
 
 int select_at(int base, vec2 cam, float speed) {
@@ -72,8 +75,14 @@ void main() {
     if (speed >= 1.0) {
         for (int i = 0; i < 13; ++i) {
             float v = ridge[base + i];
-            if (v > high) { high = v; peak = i; }
-            if (v < low) { low = v; dip = i; }
+            if (v > high) {
+                high = v;
+                peak = i;
+            }
+            if (v < low) {
+                low = v;
+                dip = i;
+            }
         }
     }
     if (min(high, -low) < 0.055 || peak == dip || abs(peak + dip - 12) > 5) peak = dip = 255;

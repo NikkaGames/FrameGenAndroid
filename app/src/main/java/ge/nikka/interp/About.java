@@ -36,8 +36,11 @@ public final class About extends Page {
         name.setPadding(dp(14), 0, 0, 0);
         name.addView(type("FrameGenAndroid", 22, INK, true));
         String version;
-        try { version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; }
-        catch (PackageManager.NameNotFoundException e) { throw new IllegalStateException(e); }
+        try {
+            version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (PackageManager.NameNotFoundException e) {
+            throw new IllegalStateException(e);
+        }
         name.addView(type("Version " + version + "  ·  NikkaGames", 14, MUTED, false));
         app.addView(name);
         body.addView(app);
@@ -78,8 +81,9 @@ public final class About extends Page {
         line.setFocusable(true);
         line.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); }
-                catch (ActivityNotFoundException missing) {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                } catch (ActivityNotFoundException missing) {
                     Toast.makeText(About.this, "No app can open this link.", Toast.LENGTH_SHORT).show();
                 }
             }

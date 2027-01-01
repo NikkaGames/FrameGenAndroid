@@ -29,7 +29,8 @@ import android.widget.FrameLayout;
 import android.widget.TextView;
 import java.util.TreeMap;
 
-public class GamePlay extends Activity implements SurfaceHolder.Callback, RootLink.Client, SharedPreferences.OnSharedPreferenceChangeListener {
+public class GamePlay extends Activity
+        implements SurfaceHolder.Callback, RootLink.Client, SharedPreferences.OnSharedPreferenceChangeListener {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private int fps, srcW, srcH, edgeCap;
     private float hz;
@@ -60,12 +61,14 @@ public class GamePlay extends Activity implements SurfaceHolder.Callback, RootLi
             Player.rate(player, hz);
         }
     };
+
     private final Runnable check = new Runnable() {
         public void run() {
             if (ending || player == 0) return;
             String problem = Player.issue(player);
-            if (problem != null) failed(problem);
-            else {
+            if (problem != null) {
+                failed(problem);
+            } else {
                 Display panel = view.getDisplay();
                 if (panel != null) Player.panel(player, panel.getMode().getRefreshRate());
                 ui.postDelayed(this, 500);
@@ -88,7 +91,7 @@ public class GamePlay extends Activity implements SurfaceHolder.Callback, RootLi
         int pick = getIntent().getIntExtra("hz", MainActivity.MAX);
         Display.Mode mode = modes.get(pick);
         if (pick > fps && pick <= 185) hz = pick;
-        // Capture buffers must be sized before launch. Budget Automatic for the fastest possible output.
+        // Capture buffers are sized before launch. Without a fixed rate, assume the fastest display mode.
         int sizeHz = modes.isEmpty() ? fps : modes.lastKey();
         if (mode != null) select(mode);
         if (hz > 0f) sizeHz = Math.round(hz);
@@ -218,9 +221,18 @@ public class GamePlay extends Activity implements SurfaceHolder.Callback, RootLi
         map.postTranslate(-x, -y);
         map.postScale(srcW / (float)w, srcH / (float)h);
         switch (screen.getRotation()) {
-            case Surface.ROTATION_90: map.postRotate(-90); map.postTranslate(0, srcW); break;
-            case Surface.ROTATION_180: map.postRotate(180); map.postTranslate(srcW, srcH); break;
-            case Surface.ROTATION_270: map.postRotate(90); map.postTranslate(srcH, 0); break;
+            case Surface.ROTATION_90:
+                map.postRotate(-90);
+                map.postTranslate(0, srcW);
+                break;
+            case Surface.ROTATION_180:
+                map.postRotate(180);
+                map.postTranslate(srcW, srcH);
+                break;
+            case Surface.ROTATION_270:
+                map.postRotate(90);
+                map.postTranslate(srcH, 0);
+                break;
         }
         MotionEvent copy = MotionEvent.obtain(event);
         try {

@@ -76,7 +76,7 @@ vec4 weights() {
     float agree = (base - gap) / (0.035 + base + gap);
     cover = max(cover, smoothstep(0.02, 0.30, common) * smoothstep(-0.02, 0.30, agree) * smoothstep(0.015, 0.07, base));
 
-    // A partly exposed source contains background colour at the foreground coordinate.
+    // A partly exposed source contains background color at the foreground coordinate.
     vec2 valid = mask * support * (0.30 + 0.70 * smoothstep(vec2(0.008), vec2(0.06), reveal));
     float total = mix(valid.x, valid.y, phase);
     float ratio = total > 0.002 ? phase * valid.y / total : phase;
@@ -107,7 +107,7 @@ vec4 weights() {
     float back = known * (1.0 - smoothstep(0.06, 0.45, cover))
                * smoothstep(0.075, 0.21, max(rp.b, rq.a)) * pan_gain;
     gain = max(gain, back);
-    // Bilinear filtering must preserve each surface's source weights through empty neighbouring cells.
+    // Bilinear filtering must preserve each surface's source weights through empty neighboring cells.
     return gain * vec4((1.0 - cover) * bg_mix, cover * fg_mix, cover, 1.0);
 }
 

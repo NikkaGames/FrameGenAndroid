@@ -56,7 +56,7 @@ final class GameSize {
         ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
         InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(pipe[0]);
         try {
-            // A synchronous dump would block for good once the report outgrows the pipe.
+            // A synchronous dump would deadlock once the report outgrows the pipe buffer.
             peer.dumpAsync(pipe[1].getFileDescriptor(), new String[] {"--comp-displays"});
             pipe[1].close();
             ByteArrayOutputStream text = new ByteArrayOutputStream();

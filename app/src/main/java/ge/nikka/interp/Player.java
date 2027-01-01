@@ -37,6 +37,7 @@ final class Player {
     static long open(AssetManager assets, SurfaceTexture input, Surface out, int w, int h, int fps, float hz) {
         return start(assets, input, out, w, h, fps, hz, true);
     }
+
     static native long start(AssetManager assets, SurfaceTexture input, Surface out, int w, int h, int fps, float hz, boolean npu);
     static native void npu(long player, boolean enabled);
     static native void rate(long player, float hz);

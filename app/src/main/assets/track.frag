@@ -62,7 +62,10 @@ void main() {
         vec2 v = 2.0 * vec2(float(x), row - 5.0);
 #endif
         float loss = cost(patch, at, v);
-        if (loss < rank) { best = v; rank = loss; }
+        if (loss < rank) {
+            best = v;
+            rank = loss;
+        }
     }
     float word = floor(rank * 65535.0 + 0.5);
     gl_FragColor = vec4(128.0 + best, floor(word / 256.0), mod(word, 256.0)) / 255.0;
@@ -71,7 +74,10 @@ void main() {
         vec2 pos = vec2(11.0 * cell.x + float(y) + 0.5, cell.y + 0.5) / vec2(132.0, 6.0);
         vec4 code = floor(texture2D(rows, pos) * 255.0 + 0.5);
         float loss = dot(code.ba, vec2(256.0, 1.0)) / 65535.0;
-        if (loss < rank) { best = code.rg - 128.0; rank = loss; }
+        if (loss < rank) {
+            best = code.rg - 128.0;
+            rank = loss;
+        }
     }
 #ifdef VIEW_TRACK
     for (int pass = 0; pass < 3; ++pass) {
@@ -87,7 +93,10 @@ void main() {
             for (int x = -1; x <= 1; ++x) {
                 vec2 v = seed + step * vec2(float(x), float(y));
                 float loss = cost(patch, at, v);
-                if (loss < rank) { best = v; rank = loss; }
+                if (loss < rank) {
+                    best = v;
+                    rank = loss;
+                }
             }
     }
     float detail = diff(patch.a, patch.d) + diff(patch.b, patch.c);

@@ -27,7 +27,10 @@ void main() {
                 score += weights[j] / (loss * loss);
             }
             score *= 0.73 + 0.86 * smoothstep(5.0, 54.0, length(moves[i]));
-            if (score > peak) { peak = score; mode = moves[i]; }
+            if (score > peak) {
+                peak = score;
+                mode = moves[i];
+            }
         }
         vec2 sum = vec2(0.0);
         float mass = 0.0, r = 4.0 + 0.10 * length(mode);

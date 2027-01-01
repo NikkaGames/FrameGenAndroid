@@ -64,6 +64,7 @@ public class MainActivity extends Page {
         group.addView(line);
         return value;
     }
+
     private Button button(String title, boolean primary) {
         Button b = new Button(this);
         b.setAllCaps(false);
@@ -86,7 +87,7 @@ public class MainActivity extends Page {
         LinearLayout body = content(wide ? 940 : 580);
         LinearLayout bar = row();
         TextView title = type("FrameGenAndroid", width < dp(360) ? 24 : 28, INK, true);
-        title.setLetterSpacing(-.025f);
+        title.setLetterSpacing(-0.025f);
         title.setAccessibilityHeading(true);
         bar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         TextView about = action("About", false);
@@ -121,9 +122,12 @@ public class MainActivity extends Page {
         names.setPadding(dp(12), 0, dp(6), 0);
         name = type("", 18, INK, true);
         pkg = type("", 12, MUTED, false);
-        name.setSingleLine(true); name.setEllipsize(TextUtils.TruncateAt.END);
-        pkg.setSingleLine(true); pkg.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        names.addView(name); names.addView(pkg);
+        name.setSingleLine(true);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        pkg.setSingleLine(true);
+        pkg.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        names.addView(name);
+        names.addView(pkg);
         appRow.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
         TextView change = action("Change", true);
         View.OnClickListener pick = new View.OnClickListener() {
@@ -205,16 +209,20 @@ public class MainActivity extends Page {
         status.setPadding(0, dp(10), 0, 0);
         apps.addView(status);
         if (state == null) {
-            body.setAlpha(0f); body.setTranslationY(dp(8));
+            body.setAlpha(0f);
+            body.setTranslationY(dp(8));
             body.animate().alpha(1f).translationY(0f).setDuration(210).start();
         }
     }
 
     private static String scale(int step) { return step == 0 ? "Off" : (step + 1) * 25 + "%"; }
+
     private static String edge(int px) {
         return px == NATIVE ? "Native" : px == 0 ? "Adaptive" : px + " px";
     }
+
     private static String rate(int hz) { return hz == MAX ? "Max · Display" : hz + " Hz"; }
+
     private void choices(final boolean rates) {
         final String key = rates ? "hz" : "edge";
         int selected = prefs.getInt(key, rates ? MAX : NATIVE);
@@ -228,7 +236,8 @@ public class MainActivity extends Page {
         }
         final Sheet sheet = new Sheet(this, rates ? "Output rate" : "Capture resolution");
         TextView hint = type(rates ? "Max follows the display mode one second after launch." :
-                "Native follows the game's own resolution, up to the display's. Adaptive chooses a capture size for the output rate.", 14, MUTED, false);
+                "Native follows the game's own resolution, up to the display's. " +
+                "Adaptive chooses a capture size for the output rate.", 14, MUTED, false);
         hint.setPadding(0, dp(6), 0, dp(12));
         sheet.body.addView(hint);
         ScrollView scroll = new ScrollView(this);
@@ -262,25 +271,32 @@ public class MainActivity extends Page {
         prefs.edit().putString("app", app).apply();
         refresh();
     }
+
     private void session(boolean on) {
         stop.setVisibility(on ? View.VISIBLE : View.GONE);
     }
+
     private void refresh() {
         PackageManager pm = getPackageManager();
-        name.setText(Target.label(pm, app)); pkg.setText(app);
-        try { icon.setImageDrawable(pm.getApplicationIcon(app)); }
-        catch (PackageManager.NameNotFoundException missing) { icon.setImageDrawable(pm.getDefaultActivityIcon()); }
+        name.setText(Target.label(pm, app));
+        pkg.setText(app);
+        try {
+            icon.setImageDrawable(pm.getApplicationIcon(app));
+        } catch (PackageManager.NameNotFoundException missing) {
+            icon.setImageDrawable(pm.getDefaultActivityIcon());
+        }
         output.setText(rate(prefs.getInt("hz", MAX)));
         res.setText(edge(prefs.getInt("edge", NATIVE)));
         boolean found = pm.getLaunchIntentForPackage(app) != null;
         boolean supported = Build.VERSION.SDK_INT >= 34 || pm.hasSystemFeature("android.software.activities_on_secondary_displays");
         launch.setEnabled(found && supported);
-        launch.setAlpha(launch.isEnabled() ? 1f : .48f);
+        launch.setAlpha(launch.isEnabled() ? 1f : 0.48f);
         status.setText(!found ? "Choose an installed app to start." : !supported ? "Secondary displays are unavailable on this device." :
                 !RootSide.GAME.equals(app) ? "Experimental app support" : "");
         status.setVisibility(status.length() == 0 ? View.GONE : View.VISIBLE);
         session(Build.VERSION.SDK_INT >= 34 && PlaySvc.running);
     }
+
     private void launch() {
         boolean modern = Build.VERSION.SDK_INT >= 34;
         Intent play = new Intent(this, modern ? PlaySvc.class : GamePlay.class);
@@ -291,14 +307,21 @@ public class MainActivity extends Page {
         if (modern) {
             play.putExtra("panel", getWindowManager().getDefaultDisplay().getDisplayId());
             startForegroundService(play);
-            if (isTaskRoot()) finishAndRemoveTask(); else finish();
-        } else startActivityForResult(play, 1);
+            if (isTaskRoot()) {
+                finishAndRemoveTask();
+            } else {
+                finish();
+            }
+        } else {
+            startActivityForResult(play, 1);
+        }
     }
+
     private void checkNpu() {
         if (probing) return;
         probing = true;
         npu.setEnabled(false);
-        npu.setAlpha(.45f);
+        npu.setAlpha(0.45f);
         chip.setText("Checking hardware…");
         new Thread(new Runnable() {
             public void run() {
@@ -320,7 +343,7 @@ public class MainActivity extends Page {
                         if (isFinishing() || isDestroyed()) return;
                         npu.setChecked(ready && prefs.getBoolean("npu", true));
                         npu.setEnabled(ready);
-                        npu.setAlpha(ready ? 1f : .45f);
+                        npu.setAlpha(ready ? 1f : 0.45f);
                         chip.setText(detail);
                     }
                 });
@@ -328,10 +351,16 @@ public class MainActivity extends Page {
         }, "Interp-npu-check").start();
     }
 
-    @Override protected void onResume() { super.onResume(); refresh(); checkNpu(); }
+    @Override protected void onResume() {
+        super.onResume();
+        refresh();
+        checkNpu();
+    }
+
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request == 1 && data != null && data.hasExtra("error"))
-            new AlertDialog.Builder(this).setTitle("Session ended").setMessage(data.getStringExtra("error")).setPositiveButton("Close", null).show();
+            new AlertDialog.Builder(this).setTitle("Session ended").setMessage(data.getStringExtra("error"))
+                    .setPositiveButton("Close", null).show();
     }
 }

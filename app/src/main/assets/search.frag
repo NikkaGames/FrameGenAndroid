@@ -57,9 +57,13 @@ void main() {
                   + abs(f - texture2D(newer, s + off));
         float cost = dot(diff, vec4(1.0)) + dot(shift, shift) * 0.000001;
         if (cost < best) {
-            second = best; x2 = x1; best = cost; x1 = float(x);
+            second = best;
+            x2 = x1;
+            best = cost;
+            x1 = float(x);
         } else if (cost < second) {
-            second = cost; x2 = float(x);
+            second = cost;
+            x2 = float(x);
         }
     }
     gl_FragColor = vec4(encode(x1, best), encode(x2, second));

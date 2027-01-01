@@ -10,7 +10,7 @@ void main() {
             if (dot(gap, vec3(1.0)) <= 9.0 / 255.0) still += 1.0;
         }
     }
-    // The packed resolver pays off when most of the background is stationary.
+    // The packed resolver is faster only when most of the background is stationary.
     if (still < 24.0) discard;
     gl_FragColor = vec4(1.0);
 }

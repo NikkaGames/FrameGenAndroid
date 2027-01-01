@@ -16,7 +16,7 @@ final class NpuInfo {
         String libs = "/system/lib64:/odm/lib64/aiframe:/odm/lib64:/vendor/lib64";
         ProcessBuilder cmd;
         if (Build.VERSION.SDK_INT >= 34) {
-            // The compositor uses the root context on these releases.
+            // The renderer runs as root on these releases, so check the NPU from the same context.
             cmd = new ProcessBuilder("su", "-c", "export LD_LIBRARY_PATH=" + libs +
                     "; exec '" + worker.replace("'", "'\\''") + "' --probe");
         } else {

@@ -5,7 +5,10 @@
 #include <GLES2/gl2.h>
 
 enum class NpuState { off, starting, active, missing };
-struct NpuUse { NpuState state; unsigned pairs; };
+struct NpuUse {
+    NpuState state;
+    unsigned pairs;
+};
 
 class Hints {
 public:

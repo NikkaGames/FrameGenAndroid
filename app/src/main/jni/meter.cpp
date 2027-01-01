@@ -61,7 +61,7 @@ std::vector<std::string> entries(const std::string& dir, const char* prefix) {
 }
 
 double temp_c(double milli) {
-    const double c = milli / 1000.;
+    const double c = milli / 1000.0;
     return c >= -40 && c <= 150 ? c : NAN;
 }
 
@@ -85,15 +85,20 @@ struct Sources {
         std::vector<std::string> chips;
         for (const auto& p : entries("/sys/class/thermal", "thermal_zone")) {
             std::string n = line(p + "/type");
-            if (n.compare(0, 4, "cpu-") == 0 && n.size() > 4 && std::isdigit(n[4])) cpu.push_back(p + "/temp");
-            else if (n == "cpu-thermal" || n == "cpu_thermal" || numbered(n, "cpu_little") ||
-                    numbered(n, "cpu_big") || numbered(n, "cpu_bigbig")) cpu.push_back(p + "/temp");
+            if (n.compare(0, 4, "cpu-") == 0 && n.size() > 4 && std::isdigit(n[4])) {
+                cpu.push_back(p + "/temp");
+            } else if (n == "cpu-thermal" || n == "cpu_thermal" || numbered(n, "cpu_little") ||
+                    numbered(n, "cpu_big") || numbered(n, "cpu_bigbig")) {
+                cpu.push_back(p + "/temp");
+            }
             if (numbered(n, "gpu") || n == "gpu-thermal" || n == "gpu_thermal") gpu.push_back(p + "/temp");
             if (n == "ddr" || n == "ddr-thermal" || n == "ddr_thermal" || numbered(n, "dram_ch"))
                 ddr.push_back(p + "/temp");
-            if (n.find("vrm") != std::string::npos) reg.push_back(p + "/temp");
-            else if (n.compare(0, 8, "pm8550ve") == 0 || numbered(n.substr(0, n.find('_')), "pmic"))
+            if (n.find("vrm") != std::string::npos) {
+                reg.push_back(p + "/temp");
+            } else if (n.compare(0, 8, "pm8550ve") == 0 || numbered(n.substr(0, n.find('_')), "pmic")) {
                 chips.push_back(p + "/temp");
+            }
         }
         if (reg.empty() && !chips.empty()) {
             reg.swap(chips);
@@ -143,12 +148,12 @@ struct Mtk {
         // GED writes the OPP index before the frequency in kHz.
         if (ged && std::sscanf(line("/sys/kernel/ged/hal/current_freqency").c_str(),
                 "%d %lf %c", &idx, &freq, &tail) == 2 && idx >= 0 && freq > 0 && std::isfinite(freq))
-            return freq / 1000.;
+            return freq / 1000.0;
         freq = number(mali_clk);
         if (freq > 0) return freq / 1e6;
         if (opp && std::sscanf(line("/proc/gpufreqv2/gpufreq_status", "[GPU-OPP]").c_str(),
                 "[GPU-OPP] Index: %d, Freq: %lf", &idx, &freq) == 2 && idx >= 0 && freq > 0 && std::isfinite(freq))
-            return freq / 1000.;
+            return freq / 1000.0;
         return NAN;
     }
 
@@ -170,7 +175,7 @@ struct Mtk {
             long long pages;
             // The device total includes the per-context rows that follow it.
             if (std::sscanf(line(path, "mali").c_str(), "%31s %lld %c", name, &pages, &tail) == 2 &&
-                    numbered(name, "mali") && pages >= 0) return double(pages) * page / 1048576.;
+                    numbered(name, "mali") && pages >= 0) return double(pages) * page / 1048576.0;
         }
         return NAN;
     }
@@ -198,7 +203,7 @@ struct Mtk {
             std::string row = line("/sys/kernel/helio-dvfsrc/dvfsrc_dump", "DDR");
             int end = 0;
             if (std::sscanf(row.c_str(), "DDR : %lf khz %n", &rate, &end) == 1 && end &&
-                    !row[end] && rate > 0 && std::isfinite(rate)) return rate / 1000.;
+                    !row[end] && rate > 0 && std::isfinite(rate)) return rate / 1000.0;
         }
         return NAN;
     }
@@ -225,10 +230,14 @@ struct Battery {
 
     Battery() {
         const std::string dir = "/sys/class/power_supply";
-        if (line(dir + "/battery/type") == "Battery") supply = dir + "/battery";
-        else {
+        if (line(dir + "/battery/type") == "Battery") {
+            supply = dir + "/battery";
+        } else {
             for (const auto& p : entries(dir, "")) {
-                if (line(p + "/type") == "Battery") { supply = p; break; }
+                if (line(p + "/type") == "Battery") {
+                    supply = p;
+                    break;
+                }
             }
         }
     }
@@ -245,7 +254,8 @@ struct Battery {
 
     static Pack topology() {
         const std::string node = "/sys/class/oplus_mms/gauge/device/of_node/";
-        // OPlus' two series gauges report mean current, main voltage in the battery supply and sub voltage in the log.
+        // With two series gauges, OPlus reports the main cell voltage in the battery supply. The gauge log holds
+        // the sub cell voltage and the mean current.
         if (cell_num(node + "oplus,gauge_ic_connect") == 1) return separate;
         const char* prop = "/of_node/oplus,batt_num";
         int cells = cell_num(node + "oplus,batt_num");
@@ -279,37 +289,43 @@ struct Battery {
             key += n + 1;
             field += len + 1;
         }
-        if (!(high > 0.) || !std::isfinite(ma)) return false;
+        if (!(high > 0.0) || !std::isfinite(ma)) return false;
         double mv = high;
-        // Some gauges expose a series pack voltage directly, others expose highest and lowest cell voltage.
-        if (sys_mv >= 6000.) mv = sys_mv;
-        else if (pack != reported && high < 6000.) {
+        // Some gauges report the series pack voltage, others the highest and lowest cell voltages.
+        if (sys_mv >= 6000.0) {
+            mv = sys_mv;
+        } else if (pack != reported && high < 6000.0) {
             const double first = pack == separate ? sys_mv : high;
-            if (!(first > 0.) || !(low > 0. && low < 6000.)) return false;
+            if (!(first > 0.0) || !(low > 0.0 && low < 6000.0)) return false;
             mv = first + low;
         }
         v.bat_w = mv * std::abs(ma) / 1e6;
-        v.flow = ma < 0. ? Flow::charge : (ma > 0. ? Flow::draw : Flow::idle);
+        v.flow = ma < 0.0 ? Flow::charge : (ma > 0.0 ? Flow::draw : Flow::idle);
         return true;
     }
 
     void read(Reading& v) const {
         double uw = supply.empty() ? NAN : number(supply + "/power_now");
-        if (std::isfinite(uw) && uw != 0.) v.bat_w = std::abs(uw) / 1e6;
-        else {
+        if (std::isfinite(uw) && uw != 0.0) {
+            v.bat_w = std::abs(uw) / 1e6;
+        } else {
             double uv = supply.empty() ? NAN : number(supply + "/voltage_now");
-            // The OPlus MTK power supply exposes mV, the Qualcomm supply exposes µV.
-            double sys_mv = uv > 100000. ? uv / 1000. : uv;
+            // OPlus power supplies report mV on MediaTek and µV on Qualcomm devices.
+            double sys_mv = uv > 100000.0 ? uv / 1000.0 : uv;
             if (!header.empty() && gauge(header, line(vendor + "content"), pack, sys_mv, v)) return;
             if (supply.empty() || line(supply + "/model_name") == "oplus battery") return;
             double ua = number(supply + "/current_now");
-            if (!(uv > 0.) || !std::isfinite(ua)) return;
+            if (!(uv > 0.0) || !std::isfinite(ua)) return;
             v.bat_w = uv * std::abs(ua) / 1e12;
         }
         const std::string status = line(supply + "/status");
-        if (v.bat_w == 0.) v.flow = Flow::idle;
-        else if (status == "Charging") v.flow = Flow::charge;
-        else if (status == "Discharging") v.flow = Flow::draw;
+        if (v.bat_w == 0.0) {
+            v.flow = Flow::idle;
+        } else if (status == "Charging") {
+            v.flow = Flow::charge;
+        } else if (status == "Discharging") {
+            v.flow = Flow::draw;
+        }
     }
 };
 
@@ -320,13 +336,17 @@ void memory(Reading& v) {
     double val, total = NAN, avail = NAN;
     while (std::fgets(buf, sizeof(buf), f)) {
         if (std::sscanf(buf, "%47[^:]: %lf", key, &val) != 2) continue;
-        if (!std::strcmp(key, "MemTotal")) total = val;
-        else if (!std::strcmp(key, "MemAvailable")) avail = val;
-        else if (!std::strcmp(key, "GPUTotalUsed")) v.gpu_mb = val / 1024.;
+        if (!std::strcmp(key, "MemTotal")) {
+            total = val;
+        } else if (!std::strcmp(key, "MemAvailable")) {
+            avail = val;
+        } else if (!std::strcmp(key, "GPUTotalUsed")) {
+            v.gpu_mb = val / 1024.0;
+        }
     }
     std::fclose(f);
-    v.ram_mb = (total - avail) / 1024.;
-    if (!std::isfinite(v.gpu_mb)) v.gpu_mb = number("/sys/class/kgsl/kgsl/page_alloc") / 1048576.;
+    v.ram_mb = (total - avail) / 1024.0;
+    if (!std::isfinite(v.gpu_mb)) v.gpu_mb = number("/sys/class/kgsl/kgsl/page_alloc") / 1048576.0;
 }
 
 struct CpuLoad {
@@ -334,11 +354,11 @@ struct CpuLoad {
     double next() {
         unsigned long long s[8] = {};
         if (std::sscanf(line("/proc/stat").c_str(), "cpu %llu %llu %llu %llu %llu %llu %llu %llu",
-                s, s+1, s+2, s+3, s+4, s+5, s+6, s+7) < 4) return NAN;
+                s, s + 1, s + 2, s + 3, s + 4, s + 5, s + 6, s + 7) < 4) return NAN;
         unsigned long long sum = 0, rest = s[3] + s[4];
         for (auto n : s) sum += n;
         double pct = prev && sum > prev && rest >= idle ?
-                100. * (1. - double(rest - idle) / double(sum - prev)) : NAN;
+                100.0 * (1.0 - double(rest - idle) / double(sum - prev)) : NAN;
         prev = sum;
         idle = rest;
         return pct;
@@ -366,7 +386,7 @@ struct Sampler {
         if (!std::isfinite(v.gpu_c)) v.gpu_c = hottest(src.gpu);
         if (!std::isfinite(v.gpu_load)) v.gpu_load = number("/sys/kernel/gpu/gpu_busy");
         if (!std::isfinite(v.gpu_mhz)) v.gpu_mhz = number("/sys/kernel/gpu/gpu_clock");
-        v.ddr_mhz = number("/sys/devices/system/cpu/bus_dcvs/DDR/cur_freq") / 1000.;
+        v.ddr_mhz = number("/sys/devices/system/cpu/bus_dcvs/DDR/cur_freq") / 1000.0;
         v.cpu_c = hottest(src.cpu);
         v.reg_c = hottest(src.reg);
         v.pmic = src.pmic;

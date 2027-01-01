@@ -59,7 +59,7 @@ private:
     void vectors(int older, int newer);
     void exposure(int older, int newer);
     void edges();
-    Sample prepared{-1, -1, 0.f};
+    Sample prepared{-1, -1, 0.0f};
     enum Stage { empty, pan_done, map_done, vec_done, layer_ok } stage = empty;
     ASurfaceTexture* source;
     int width, height, map_w, map_h, tiles_x, tiles_y, fine_w, fine_h, patch_w, patch_h;

@@ -33,8 +33,8 @@ void main() {
             }
         }
     }
-    // Sky and flat walls contribute little motion evidence. Require agreement
-    // across separated moving features so an animated HUD alone cannot vote.
+    // Plain areas contribute little motion evidence. Require agreement across
+    // separated moving features so an animated HUD alone cannot vote.
     if (quiet < max(7.0, gate.y * count) || any(lessThan(hi - lo, vec2(4.0, 2.0))) ||
             sums.z > gate.x * min(sums.x, sums.y)) discard;
     gl_FragColor = vec4(1.0);

@@ -3,7 +3,10 @@ uniform sampler2D older, newer, seeds, field, camera;
 uniform vec2 pixel, cells;
 const vec3 luma = vec3(0.25, 0.5, 0.25);
 
-struct Patch { vec3 mid, right, top, left, bottom; vec4 weight; };
+struct Patch {
+    vec3 mid, right, top, left, bottom;
+    vec4 weight;
+};
 
 vec2 decode(vec2 rg) { return readVec(rg * 255.0 - 128.0); }
 float diff(vec3 a, vec3 b) { return dot(abs(a - b), luma); }
@@ -22,7 +25,10 @@ float cost(sampler2D dst, Patch p, vec2 at, vec2 x, vec2 y) {
 void check(sampler2D dst, Patch p, vec2 v, float dir, vec2 x, vec2 y, inout vec2 best, inout float err) {
     if (all(lessThan(abs(v - best), vec2(0.55)))) return;
     float rank = cost(dst, p, uv + dir * v * pixel, x, y) + 0.00006 * length(v);
-    if (rank + 0.0008 < err) { best = v; err = rank; }
+    if (rank + 0.0008 < err) {
+        best = v;
+        err = rank;
+    }
 }
 
 vec2 side(vec4 pair, float dir) { return decode(dir > 0.0 ? pair.rg : pair.ba); }
@@ -30,9 +36,11 @@ vec2 side(vec4 pair, float dir) { return decode(dir > 0.0 ? pair.rg : pair.ba); 
 Patch patch_at(sampler2D src, vec2 x, vec2 y) {
     Patch p;
     p.mid = texture2D(src, uv).rgb;
-    p.right = texture2D(src, uv + x).rgb; p.top = texture2D(src, uv + y).rgb;
-    p.left = texture2D(src, uv - x).rgb; p.bottom = texture2D(src, uv - y).rgb;
-    // Samples across a colour boundary can belong to another surface.
+    p.right = texture2D(src, uv + x).rgb;
+    p.top = texture2D(src, uv + y).rgb;
+    p.left = texture2D(src, uv - x).rgb;
+    p.bottom = texture2D(src, uv - y).rgb;
+    // Samples across a color boundary can belong to another surface.
     p.weight = 1.0 / (1.0 + 11.0 * vec4(diff(p.mid, p.right), diff(p.mid, p.top),
                                          diff(p.mid, p.left), diff(p.mid, p.bottom)));
     p.weight *= 0.64 / dot(p.weight, vec4(1.0));

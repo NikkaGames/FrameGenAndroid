@@ -10,7 +10,10 @@ void main() {
         for (int x = 0; x < 9; ++x) {
             vec4 trial = texture2D(source, (base + vec2(float(x), float(y))) / side);
             float cost = dot(trial.ba, vec2(256.0, 1.0));
-            if (cost < score) { best = trial; score = cost; }
+            if (cost < score) {
+                best = trial;
+                score = cost;
+            }
         }
     }
     gl_FragColor = best;

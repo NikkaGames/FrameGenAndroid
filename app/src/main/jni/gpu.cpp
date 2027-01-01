@@ -17,9 +17,9 @@ const GLfloat quad[] = {-1, -1, 1, -1, -1, 1, 1, 1};
 constexpr int row_count = 37;
 
 int map_side(int side, int edge, int fps) {
-    // Keep direct shading at the two capped capture sizes. Large captures share a 960 px analysis grid.
+    // Low input rates analyze captures of up to 1280 px at full size. All others share a 960 px grid.
     const int limit = Timing::long_gap(fps) && edge <= 1280 ? 1280 : 960;
-    // Motion vectors use analysis pixels. Preserve their screen-space range on native-resolution captures.
+    // Motion vectors use analysis pixels, which keeps their screen-space range on large captures.
     if (edge <= limit) return side;
     return std::max(1, int(std::lround(side * (float(limit) / edge))));
 }
@@ -145,7 +145,7 @@ struct Gpu::Search {
             glUniform1i(glGetUniformLocation(pass, "rows"), 0);
             glUniform1i(glGetUniformLocation(pass, "colorA"), 2);
             glUniform1i(glGetUniformLocation(pass, "colorB"), 3);
-            glUniform1f(glGetUniformLocation(pass, "lane"), 1.f / (row_count * width));
+            glUniform1f(glGetUniformLocation(pass, "lane"), 1.0f / (row_count * width));
         }
         // Preserve the rasterizer's sample centers. Recomputing them can break a close match.
         storage(centers, GL_RGBA32F);
@@ -197,7 +197,7 @@ struct Gpu::Pins {
         build = program(vert, read_src(assets, "pins.frag"));
         glUseProgram(build);
         glUniform1i(glGetUniformLocation(build, "newer"), 1);
-        glUniform2f(glGetUniformLocation(build, "texel"), 1.f / w, 1.f / h);
+        glUniform2f(glGetUniformLocation(build, "texel"), 1.0f / w, 1.0f / h);
         glGenTextures(1, &grid);
         bind_tex(GL_TEXTURE_2D, grid, GL_NEAREST);
         glTexStorage2D(GL_TEXTURE_2D, 1, GL_R8, w / 2, h / 2);
@@ -363,7 +363,7 @@ struct Gpu::Query {
                 glUniform1i(glGetUniformLocation(pass, "older"), 0);
                 glUniform1i(glGetUniformLocation(pass, "newer"), 1);
                 glUniform1i(glGetUniformLocation(pass, "rows"), 2);
-                glUniform2f(glGetUniformLocation(pass, "pixel"), 1.f / 160, float(w) / (160 * h));
+                glUniform2f(glGetUniformLocation(pass, "pixel"), 1.0f / 160, float(w) / (160 * h));
             }
         }
         travel = program(vert, read_src(assets, "travel.frag"));
@@ -437,7 +437,7 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
       side_w((map_w + 6) / 7), side_h((map_h + 6) / 7), matte_w((map_w + 5) / 6), matte_h((map_h + 5) / 6),
       guide_w((4 * map_w + 2) / 5), guide_h((4 * map_h + 2) / 5),
       large(w > 1.2f * map_w || h > 1.2f * map_h) {
-    const float dx = 1.f / map_w, dy = 1.f / map_h;
+    const float dx = 1.0f / map_w, dy = 1.0f / map_h;
     glDisable(GL_DITHER); // Search coordinates and motion codes must survive a render pass.
     GLuint vert = shader(GL_VERTEX_SHADER, read_src(assets, "quad.vert"));
     copy = program(vert, read_src(assets, "copy.frag"));
@@ -489,8 +489,8 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
         glUniform1i(glGetUniformLocation(pass, "front"), 3);
         glUniform1i(glGetUniformLocation(pass, "pose"), 7);
         glUniform2f(glGetUniformLocation(pass, "pixel"), dx, dy);
-        glUniform2f(glGetUniformLocation(pass, "texel"), 1.f / w, 1.f / h);
-        glUniform2f(glGetUniformLocation(pass, "guide_px"), 1.f / guide_w, 1.f / guide_h);
+        glUniform2f(glGetUniformLocation(pass, "texel"), 1.0f / w, 1.0f / h);
+        glUniform2f(glGetUniformLocation(pass, "guide_px"), 1.0f / guide_w, 1.0f / guide_h);
         if (pair_map) {
             // Only the selected quad reaches the fragment stage; each program carries its own sampling code.
             glUniform1i(glGetUniformLocation(pass, "camera"), 6);
@@ -564,8 +564,8 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
             glUniform1i(glGetUniformLocation(pass, "tracks"), 3);
             glUniform1i(glGetUniformLocation(pass, "sites"), 4);
             glUniform1i(glGetUniformLocation(pass, "winner"), 0);
-            glUniform2f(glGetUniformLocation(pass, "pixel"), 1.f / 160, dy / (160 * dx));
-            glUniform2f(glGetUniformLocation(pass, "step_uv"), 1.f / 160, dy / (160 * dx));
+            glUniform2f(glGetUniformLocation(pass, "pixel"), 1.0f / 160, dy / (160 * dx));
+            glUniform2f(glGetUniformLocation(pass, "step_uv"), 1.0f / 160, dy / (160 * dx));
         }
         match = program(vert, motion_src("match.frag"));
         sides = program(vert, motion_src("sides.frag"));
@@ -643,7 +643,7 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
     glUniform2f(glGetUniformLocation(pack, "pixel"), dx, dy);
     glUseProgram(reduce);
     glUniform1i(glGetUniformLocation(reduce, "source"), 0);
-    glUniform2f(glGetUniformLocation(reduce, "delta"), 1.f / patch_w, 1.f / patch_h);
+    glUniform2f(glGetUniformLocation(reduce, "delta"), 1.0f / patch_w, 1.0f / patch_h);
     for (GLuint prog : {camera[0], camera[1], plane, search, flow, refine, edge}) {
         glUseProgram(prog);
         glUniform1i(glGetUniformLocation(prog, "older"), 0);
@@ -655,7 +655,7 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
         const char* inputs[] = {"older", "newer", "flow", "front", "mixture", "region", "camera", "pose"};
         for (int i = 0; i < 8; ++i) glUniform1i(glGetUniformLocation(prog, inputs[i]), i);
         glUniform2f(glGetUniformLocation(prog, "pixel"), dx, dy);
-        glUniform2f(glGetUniformLocation(prog, "texel"), 1.f / w, 1.f / h);
+        glUniform2f(glGetUniformLocation(prog, "texel"), 1.0f / w, 1.0f / h);
         glUniform2f(glGetUniformLocation(prog, "grid"), patch_w, patch_h);
     };
     bind_map(show);
@@ -698,7 +698,7 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
         glUniform1i(glGetUniformLocation(pass, "history"), 4);
         glUniform1i(glGetUniformLocation(pass, "pan"), 5);
         glUniform2f(glGetUniformLocation(pass, "pixel"), dx, dy);
-        glUniform2f(glGetUniformLocation(pass, "cell"), 1.f / wide_w, 1.f / wide_h);
+        glUniform2f(glGetUniformLocation(pass, "cell"), 1.0f / wide_w, 1.0f / wide_h);
     };
     bind_row(search);
     glUseProgram(wide);
@@ -706,20 +706,23 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
     glUniform1i(glGetUniformLocation(wide, "colorA"), 2);
     glUniform1i(glGetUniformLocation(wide, "colorB"), 3);
     glUniform2f(glGetUniformLocation(wide, "pixel"), dx, dy);
-    glUniform1f(glGetUniformLocation(wide, "lane"), 1.f / (row_count * wide_w));
+    glUniform1f(glGetUniformLocation(wide, "lane"), 1.0f / (row_count * wide_w));
     glUseProgram(flow);
     glUniform1i(glGetUniformLocation(flow, "colorA"), 2);
     glUniform1i(glGetUniformLocation(flow, "colorB"), 3);
     glUniform1i(glGetUniformLocation(flow, "coarse"), 4);
     glUniform1i(glGetUniformLocation(flow, "pan"), 5);
-    glUniform2f(glGetUniformLocation(flow, "cell"), 1.f / wide_w, 1.f / wide_h);
+    glUniform2f(glGetUniformLocation(flow, "cell"), 1.0f / wide_w, 1.0f / wide_h);
     glGenTextures(external + 1, tex);
     glGenFramebuffers(external, fbo);
     for (int i = 0; i < external; ++i) {
         if (i >= halves && !large) break;
         bind_tex(GL_TEXTURE_2D, tex[i]);
         int tw = i < patch0 ? w : patch_w, th = i < patch0 ? h : patch_h;
-        if (i >= small0) { tw = small_w; th = small_h; }
+        if (i >= small0) {
+            tw = small_w;
+            th = small_h;
+        }
         if (i == rows || i == wide_map) {
             tw = i == rows ? row_count * wide_w : wide_w;
             th = wide_h;
@@ -727,10 +730,22 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         }
-        if (i == field) { tw = tiles_x; th = tiles_y; }
-        if (i == dense) { tw = fine_w; th = fine_h; }
-        if (i == edge_map) { tw = patch_w; th = patch_h; }
-        if (i == surface) { tw = (map_w + 55) / 56; th = (map_h + 55) / 56; }
+        if (i == field) {
+            tw = tiles_x;
+            th = tiles_y;
+        }
+        if (i == dense) {
+            tw = fine_w;
+            th = fine_h;
+        }
+        if (i == edge_map) {
+            tw = patch_w;
+            th = patch_h;
+        }
+        if (i == surface) {
+            tw = (map_w + 55) / 56;
+            th = (map_h + 55) / 56;
+        }
         if (i == seeds || i == paths || i == detail) {
             if (!sides) continue;
             tw = i == seeds ? seed_w : (i == paths ? side_w : patch_w);
@@ -738,10 +753,19 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
         }
         if (i >= scene && i <= mixture) {
             if (!expose) continue;
-            if (i <= last_pan) { tw = (map_w + 47) / 48; th = (map_h + 47) / 48; }
-            else if (i == evidence) { tw = side_w; th = side_h; }
-            else if (i <= last_reg) { tw = fine_w; th = fine_h; }
-            else { tw = matte_w; th = matte_h; }
+            if (i <= last_pan) {
+                tw = (map_w + 47) / 48;
+                th = (map_h + 47) / 48;
+            } else if (i == evidence) {
+                tw = side_w;
+                th = side_h;
+            } else if (i <= last_reg) {
+                tw = fine_w;
+                th = fine_h;
+            } else {
+                tw = matte_w;
+                th = matte_h;
+            }
         }
         if (i >= sites && i <= arc_map) {
             if (!project) continue;
@@ -755,8 +779,14 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
         }
         if (i >= costs) {
             tw = th = i == costs ? 73 : (i == groups ? 9 : 1);
-            if (i == thumb0 || i == thumb1) { tw = 64; th = 32; }
-            if (i >= trackrow && Timing::long_gap(fps)) { tw = i == trackrow ? 132 : 12; th = 6; }
+            if (i == thumb0 || i == thumb1) {
+                tw = 64;
+                th = 32;
+            }
+            if (i >= trackrow && Timing::long_gap(fps)) {
+                tw = i == trackrow ? 132 : 12;
+                th = 6;
+            }
             if (i >= halves) {
                 tw = (w + 1) / 2;
                 th = (h + 1) / 2;
@@ -766,25 +796,31 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
         }
         if (i == guide) {
             if (!resolve) continue;
-            tw = guide_w; th = guide_h;
+            tw = guide_w;
+            th = guide_h;
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, slow ? GL_NEAREST : GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, slow ? GL_NEAREST : GL_LINEAR);
         }
         if (i == anchor && front) {
-            tw = small_w; th = small_h;
+            tw = small_w;
+            th = small_h;
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         }
-        if (i == wide_map && !slow && candidates) glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, tw, th);
-        else if (i == guide && deep) glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGB10_A2, tw, th);
-        else glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        if (i == wide_map && !slow && candidates) {
+            glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, tw, th);
+        } else if (i == guide && deep) {
+            glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGB10_A2, tw, th);
+        } else {
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        }
         glBindFramebuffer(GL_FRAMEBUFFER, fbo[i]);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex[i], 0);
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
             throw std::runtime_error("Incomplete GPU frame buffer");
     }
     glBindFramebuffer(GL_FRAMEBUFFER, fbo[wide_map]);
-    glClearColor(128.f / 255.f, 128.f / 255.f, 0, 1);
+    glClearColor(128.0f / 255.0f, 128.0f / 255.0f, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     glBindFramebuffer(GL_FRAMEBUFFER, fbo[pan_map]);
     glClear(GL_COLOR_BUFFER_BIT);
@@ -813,7 +849,7 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
             zero_flow->open(assets, vert, shade, patch_w, patch_h);
             bind_map(zero_flow->shade);
             glUniform1i(glGetUniformLocation(zero_flow->shade, "zero_map"), 3);
-            glUniform2f(glGetUniformLocation(zero_flow->shade, "guide_px"), 1.f / guide_w, 1.f / guide_h);
+            glUniform2f(glGetUniformLocation(zero_flow->shade, "guide_px"), 1.0f / guide_w, 1.0f / guide_h);
             glUniform1i(glGetUniformLocation(zero_flow->shade, "guide_out"), 1);
             glUniform1f(glGetUniformLocation(zero_flow->shade, "phase"), 0.5f);
             if (glGetError() != GL_NO_ERROR) throw std::runtime_error("Cannot bind zero-motion guide");
@@ -889,10 +925,14 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
 void Gpu::set_npu(AAssetManager* assets, bool enabled) {
     if (npu_on == enabled) return;
     npu_on = enabled;
-    if (!enabled) hints.reset();
-    else if (seeds_at >= 0) {
-        try { hints.reset(new Hints(assets)); }
-        catch (const std::exception& e) { std::fprintf(stderr, "Motion hints unavailable: %s\n", e.what()); }
+    if (!enabled) {
+        hints.reset();
+    } else if (seeds_at >= 0) {
+        try {
+            hints.reset(new Hints(assets));
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "Motion hints unavailable: %s\n", e.what());
+        }
     }
 }
 
@@ -910,7 +950,9 @@ Gpu::~Gpu() {
     ASurfaceTexture_detachFromGLContext(source); // Detach deletes the external texture.
     glDeleteFramebuffers(external, fbo);
     glDeleteTextures(external, tex);
-    for (GLuint prog : {copy, pack, reduce, camera[0], camera[1], plane, minimum, search, wide, flow, refine, edge, show, blit}) glDeleteProgram(prog);
+    for (GLuint prog : {copy, pack, reduce, camera[0], camera[1], plane, minimum, search, wide, flow, refine, edge, show,
+                        blit})
+        glDeleteProgram(prog);
 }
 
 void Gpu::reset() {
@@ -928,9 +970,9 @@ void Gpu::reset() {
     std::fill_n(bare, Timing::slots, false);
     history = pending = {};
     has_mask = new_mask = grid_pan = mid_ok = false;
-    prepared = {-1, -1, 0.f};
+    prepared = {-1, -1, 0.0f};
     stage = empty;
-    glClearColor(128.f / 255.f, 128.f / 255.f, 0, 1);
+    glClearColor(128.0f / 255.0f, 128.0f / 255.0f, 0, 1);
     for (int i : {wide_map, pan_map}) {
         glBindFramebuffer(GL_FRAMEBUFFER, fbo[i]);
         glClear(GL_COLOR_BUFFER_BIT);
@@ -1045,9 +1087,9 @@ void Gpu::stride(int64_t frame, bool grid) {
     glViewport(0, 0, 1, 1);
     glUseProgram(grid ? query->stride : query->vote);
     if (!grid) {
-        glUniform1f(query->strong, 0.f);
+        glUniform1f(query->strong, 0.0f);
         query->submit(half, frame - 1, 1);
-        glUniform1f(query->strong, 1.f);
+        glUniform1f(query->strong, 1.0f);
     }
     query->submit(full, frame - 1, grid ? 0 : 2);
 }
@@ -1194,7 +1236,7 @@ void Gpu::pan_pass(int older, int newer) {
     glViewport(0, 0, 9, 9);
     const int detail = int(tracked || grid_pan);
     glUseProgram(camera[detail]);
-    glUniform2f(scan[detail], 0.5f, 4.f);
+    glUniform2f(scan[detail], 0.5f, 4.0f);
     bind_pair(analysis(older), analysis(newer));
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D, tex[rough]);
@@ -1430,21 +1472,26 @@ void Gpu::prepare(const Sample& pair, bool split) {
     } else if (split && stage == vec_done && expose) {
         exposure(a, b);
         stage = layer_ok;
-    } else return;
+    } else {
+        return;
+    }
     glFlush();
 }
 
 bool Gpu::finish(const Sample& pair) {
     const int a = int(pair.older % Timing::slots), b = int(pair.newer % Timing::slots);
     const bool ready = prepared.same_pair(pair);
-    if (!ready) motion(a, b);
-    else {
+    if (!ready) {
+        motion(a, b);
+    } else {
         if (stage == pan_done) regional(a, b);
         if (stage == vec_done || stage == layer_ok) {
             if (stage == vec_done && expose) exposure(a, b);
             bind_pair(analysis(a), analysis(b));
             edges();
-        } else fine(a, b);
+        } else {
+            fine(a, b);
+        }
     }
     prepared.newer = -1;
     stage = empty;
@@ -1452,7 +1499,7 @@ bool Gpu::finish(const Sample& pair) {
 }
 
 void Gpu::draw(int older, int newer, float phase, int out_w, int out_h, bool reuse) {
-    const bool real = older == newer || phase <= 0.f || phase >= 1.f;
+    const bool real = older == newer || phase <= 0.0f || phase >= 1.0f;
     float scale = std::min(float(out_w) / width, float(out_h) / height);
     int w = std::lround(width * scale), h = std::lround(height * scale);
     const bool guided = resolve && !real && (w > 1.2f * map_w || h > 1.2f * map_h);
@@ -1466,7 +1513,7 @@ void Gpu::draw(int older, int newer, float phase, int out_w, int out_h, bool reu
         screen();
         glUseProgram(blit);
         glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, tex[phase <= 0.f ? older : newer]);
+        glBindTexture(GL_TEXTURE_2D, tex[phase <= 0.0f ? older : newer]);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         return;
     }
@@ -1514,7 +1561,9 @@ void Gpu::draw(int older, int newer, float phase, int out_w, int out_h, bool reu
         if (guided) {
             glBindFramebuffer(GL_FRAMEBUFFER, fbo[guide]);
             glViewport(0, 0, guide_w, guide_h);
-        } else screen();
+        } else {
+            screen();
+        }
         glUseProgram(show);
         glUniform1f(blend_at, at);
         if (front) {
@@ -1536,8 +1585,11 @@ void Gpu::draw(int older, int newer, float phase, int out_w, int out_h, bool reu
         compose(0.5f, first_mid ? 0 : 1);
         mid_ok = true;
     }
-    if (front && !first_mid) compose(phase, view_at >= 0 ? 2 : 0);
-    else bind_pair(older, newer);
+    if (front && !first_mid) {
+        compose(phase, view_at >= 0 ? 2 : 0);
+    } else {
+        bind_pair(older, newer);
+    }
     // The packed quad and the display derivative quad must cover the same four source pixels.
     const bool cached = pins && reuse && out_w == width && out_h == height;
     if (cached) {

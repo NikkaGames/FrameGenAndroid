@@ -19,7 +19,7 @@ float support(sampler2D src, sampler2D dst, vec2 v, vec2 pan, float dir) {
     vec3 a = texture2D(src, uv).rgb, b = texture2D(dst, back).rgb;
     float moving = smoothstep(1.5, 8.0, travel) * smoothstep(0.010, 0.065, diff(a, b));
     if (moving < 0.025) return 0.0;
-    // At a moving outline the other frame can reveal pavement where this frame contains a shoe.
+    // At a moving outline, the other frame can show plain background where this frame shows detail.
     float sharp = contrast(src, uv, a), exposed = contrast(dst, back, b);
     float detail = smoothstep(0.005, 0.050, sharp - exposed) * (1.0 - smoothstep(0.025, 0.09, exposed));
     vec4 other = texture2D(field, at);
@@ -27,7 +27,7 @@ float support(sampler2D src, sampler2D dst, vec2 v, vec2 pan, float dir) {
     float agree = 0.36 + 0.64 / (1.0 + 0.010 * dot(miss, miss));
     float gap = diff(a, texture2D(dst, at).rgb);
     if (length(pan) < 8.0 && gap + 0.018 < diff(a, b)) {
-        // A moving surface can reveal textured scenery with as much contrast as the surface itself.
+        // A moving surface can reveal scenery with as much contrast as the surface itself.
         vec2 x = vec2(3.0, 1.0) * pixel, y = vec2(-1.0, 3.0) * pixel;
         float patch = 0.5 * gap
                     + 0.25 * (diff(texture2D(src, uv + x).rgb, texture2D(dst, at + x).rgb)

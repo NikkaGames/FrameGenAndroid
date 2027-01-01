@@ -26,8 +26,14 @@ float surface(sampler2D src, sampler2D dst, vec2 move, vec2 cam, float hidden, f
 
 void main() {
     vec2 cam = readVec(texture2D(camera, uv).rg * 255.0 - 128.0);
-    if (length(cam) <= 14.0) { gl_FragColor = texture2D(evidence, uv).baba; return; }
-    if (length(cam) < 16.0) { gl_FragColor = vec4(0.0); return; }
+    if (length(cam) <= 14.0) {
+        gl_FragColor = texture2D(evidence, uv).baba;
+        return;
+    }
+    if (length(cam) < 16.0) {
+        gl_FragColor = vec4(0.0);
+        return;
+    }
     vec4 cell = texture2D(region, uv);
     vec2 hidden = texture2D(evidence, uv).ba, cover = vec2(0.0);
     if (max(cell.b, cell.a) > 0.022) {

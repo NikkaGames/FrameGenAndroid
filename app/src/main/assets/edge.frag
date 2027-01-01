@@ -157,7 +157,7 @@ void main() {
     vec2 left = side(texture2D(paths, uv - span), true), right = side(texture2D(paths, uv + span), false);
     vec4 here = texture2D(paths, uv);
     vec2 a = side(here, true), b = side(here, false);
-    if (uniform_v && max(max(length(base-left), length(base-right)), max(length(base-a), length(base-b))) < 1.5) {
+    if (uniform_v && max(max(length(base - left), length(base - right)), max(length(base - a), length(base - b))) < 1.5) {
         gl_FragColor = vec4(tl.rg, fieldVal.ba);
         return;
     }
@@ -183,7 +183,7 @@ void main() {
             if (any(notEqual(pair.rg, pair.ba))) offer(side(pair, false), best, rank);
         }
     }
-    if (dot(left-right, left-right) < 45.0) offer(0.5 * (left + right), best, rank);
+    if (dot(left - right, left - right) < 45.0) offer(0.5 * (left + right), best, rank);
 #else
     vec2 span = best.rg * pixel;
     mediump vec3 a = texture2D(older, uv - 0.5 * span).rgb;

@@ -42,7 +42,10 @@ void main() {
     }
     vec2 v = move_uv(cell), p = uv - phase * v, q = p + v;
     bool curved = cell.b > 0.5;
-    if (curved) { p = cp; q = cq; }
+    if (curved) {
+        p = cp;
+        q = cq;
+    }
     mediump vec3 a = texture2D(older, p).rgb, b = texture2D(newer, q).rgb;
     mediump float err = dot(abs(a - b), luma);
     vec2 margin = 0.5 * texel;
@@ -52,7 +55,11 @@ void main() {
         mediump vec3 ca = texture2D(older, cp).rgb, cb = texture2D(newer, cq).rgb;
         mediump float next = dot(abs(ca - cb), luma);
         if (next + 0.012 < err) {
-            a = ca; b = cb; p = cp; q = cq; err = next;
+            a = ca;
+            b = cb;
+            p = cp;
+            q = cq;
+            err = next;
         }
     }
     float bias = (mod(floor(cell.b * 255.0 + 0.5), 128.0) / 127.0 - 0.5) * smoothstep(0.008, 0.045, err);
@@ -109,15 +116,19 @@ mediump vec3 surface(out float model) {
 #ifdef PACK_GUIDE
     bool literal = code == 224.0;
     vec4 mask = step(vec4(0.84), alpha) - step(vec4(0.94), alpha);
-    if (code == 255.0) code = floor(31.0 * phase + 0.5);
-    else if (literal) code = 255.0;
-    else code = max(0.0, code - 32.0);
+    if (code == 255.0) {
+        code = floor(31.0 * phase + 0.5);
+    } else if (literal) {
+        code = 255.0;
+    } else {
+        code = max(0.0, code - 32.0);
+    }
 #else
     bool literal = code == 255.0;
     vec4 mask = step(vec4(0.99), alpha);
 #endif
     model = floor(code / 32.0);
-    // Keep absolute colours out of the residual filter at disocclusion boundaries.
+    // Keep absolute colors out of the residual filter at disocclusion boundaries.
     weights *= literal ? mask : 1.0 - mask;
     weights /= dot(weights, vec4(1.0));
     mediump vec3 field = a0.rgb * weights.x + a1.rgb * weights.y + b0.rgb * weights.z + b1.rgb * weights.w;

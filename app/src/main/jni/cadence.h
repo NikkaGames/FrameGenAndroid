@@ -21,7 +21,7 @@ public:
         // The producer can enqueue several frames between output callbacks. A single notification
         // can cross a block boundary while its buffer is being latched.
         const uint32_t arrivals = queued - first;
-        rates[index] = (arrivals > unsigned(frames + 1) ? arrivals : unsigned(frames)) * 1.e9 / span;
+        rates[index] = (arrivals > unsigned(frames + 1) ? arrivals : unsigned(frames)) * 1.0e9 / span;
         first = queued;
         index = (index + 1) % 4;
         frames = 0;
@@ -42,14 +42,16 @@ public:
             if (std::abs(fps - hz) < std::abs(near - hz)) near = fps;
         const int pick = std::abs(near - hz) <= hz * 0.045 ? near : int(std::lround(hz));
         if (active == pick || (active && std::abs(active - hz) < std::max(1.8, active * 0.065) &&
-                (pick != near || std::abs(pick - hz) + std::max(.25, .005 * hz) >= std::abs(active - hz)))) {
+                (pick != near || std::abs(pick - hz) + std::max(0.25, 0.005 * hz) >= std::abs(active - hz)))) {
             pending = 0;
             return active;
         }
         if (pending && std::abs(pending - pick) <= std::max(1, pick / 40)) {
             active = pending;
             pending = 0;
-        } else pending = pick;
+        } else {
+            pending = pick;
+        }
         return active;
     }
 

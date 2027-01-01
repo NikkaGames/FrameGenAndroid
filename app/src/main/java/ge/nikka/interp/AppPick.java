@@ -36,10 +36,12 @@ final class AppPick extends BaseAdapter {
             search = (label + " " + pkg).toLowerCase(Locale.ROOT);
         }
     }
+
     private static final class Row {
         ImageView icon;
         TextView label, pkg, tick;
     }
+
     private final MainActivity page;
     private final String selected;
     private final PackageManager pm;
@@ -56,6 +58,7 @@ final class AppPick extends BaseAdapter {
         pm = page.getPackageManager();
         sheet = new Sheet(page, "Choose an app");
     }
+
     void open() {
         TextView note = page.type("App support outside Zenless Zone Zero is experimental.", 14, MainActivity.MUTED, false);
         note.setPadding(0, page.dp(4), 0, page.dp(10));
@@ -93,7 +96,7 @@ final class AppPick extends BaseAdapter {
         sheet.show();
         int h = page.getResources().getDisplayMetrics().heightPixels;
         sheet.getWindow().setLayout(Math.min(page.dp(580), page.getResources().getDisplayMetrics().widthPixels),
-                Math.min(page.dp(630), (int)(h * .87f)));
+                Math.min(page.dp(630), (int)(h * 0.87f)));
         new Thread(new Runnable() {
             public void run() {
                 Intent query = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
@@ -123,6 +126,7 @@ final class AppPick extends BaseAdapter {
             }
         }, "FrameGen-apps").start();
     }
+
     private void filter() {
         String term = search.getText().toString().trim().toLowerCase(Locale.ROOT);
         shown.clear();
@@ -130,9 +134,11 @@ final class AppPick extends BaseAdapter {
         if (loaded) empty.setText(term.length() == 0 ? "No launchable apps found" : "No matching apps");
         notifyDataSetChanged();
     }
+
     public int getCount() { return shown.size(); }
     public Object getItem(int pos) { return shown.get(pos); }
     public long getItemId(int pos) { return pos; }
+
     public View getView(int pos, View old, ViewGroup parent) {
         Row row;
         if (old == null) {
@@ -146,15 +152,20 @@ final class AppPick extends BaseAdapter {
             names.setPadding(page.dp(12), 0, page.dp(6), 0);
             row.label = page.type("", 15, MainActivity.INK, true);
             row.pkg = page.type("", 12, MainActivity.MUTED, false);
-            row.label.setSingleLine(); row.label.setEllipsize(TextUtils.TruncateAt.END);
-            row.pkg.setSingleLine(); row.pkg.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-            names.addView(row.label); names.addView(row.pkg);
+            row.label.setSingleLine();
+            row.label.setEllipsize(TextUtils.TruncateAt.END);
+            row.pkg.setSingleLine();
+            row.pkg.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            names.addView(row.label);
+            names.addView(row.pkg);
             box.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
             row.tick = page.type("✓", 18, MainActivity.MINT, true);
             box.addView(row.tick);
             box.setTag(row);
             old = box;
-        } else row = (Row)old.getTag();
+        } else {
+            row = (Row)old.getTag();
+        }
         Entry entry = shown.get(pos);
         Drawable icon = icons.get(entry.pkg);
         if (icon == null) {
