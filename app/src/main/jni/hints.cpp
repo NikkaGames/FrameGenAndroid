@@ -1,5 +1,4 @@
 #include "hints.h"
-#include "match.h"
 #include "timing.h"
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -44,7 +43,7 @@ struct Hints::State {
         uint64_t queued = 0;
         bool busy = false;
     } slots[Timing::slots];
-    struct Result { uint64_t a = 0, b = 0; match::Grid data{}; };
+    struct Result { uint64_t a = 0, b = 0; match::Motion data{}; };
     Result results[Timing::slots];
     uint64_t current[Timing::slots]{}, serial = 0;
     std::atomic<bool> online{false}, starting{false};
@@ -163,7 +162,7 @@ struct Hints::State {
             if (previous && previous + 1 == id) {
                 Result result{previous, id, {}};
                 if (!match::send_all(fd, &pair, sizeof(pair)) ||
-                        !match::read_all(fd, result.data.data(), result.data.size())) break;
+                        !match::read_all(fd, result.data.data(), sizeof(result.data))) break;
                 std::lock_guard<std::mutex> guard(lock);
                 results[id % Timing::slots] = result;
             }
@@ -281,21 +280,16 @@ void Hints::copy(int i, GLuint texture, GLuint blit, bool blend) {
     s.wake.notify_one();
 }
 
-bool Hints::use(int a, int b, GLuint pass, GLint table) {
+bool Hints::find(int a, int b, match::Motion& motion) {
     auto& s = *state;
     if (!s.online || s.failed) return false;
-    uint64_t older = s.current[a], newer = s.current[b];
-    match::Grid data;
+    const uint64_t older = s.current[a], newer = s.current[b];
     {
         std::lock_guard<std::mutex> guard(s.lock);
         const auto& result = s.results[newer % Timing::slots];
         if (!older || !newer || result.a != older || result.b != newer) return false;
-        data = result.data;
+        motion = result.data;
     }
-    GLfloat values[match::cols * match::rows];
-    for (size_t i = 0; i < data.size(); ++i) values[i] = int(data[i]) - 128;
-    glUseProgram(pass);
-    glUniform4fv(table, match::cols * match::rows / 4, values);
     if (++s.used == 1) __android_log_print(ANDROID_LOG_INFO, "InterpNpu", "First NPU motion result applied");
     return true;
 }

@@ -64,9 +64,7 @@ vec4 compose(mediump vec3 rgb, mediump vec4 layer, float model, float weight, fl
     return vec4(mix(rgb, layer.rgb, layer.a), guide_out ? code : 1.0);
 #else
 #ifdef SHORT_MAP
-    if (guide_out) {
-        return vec4((128.0 + codeVec(move)) / 255.0, weight, 1.0);
-    }
+    if (guide_out) return pack_map(move, weight);
 #endif
     return vec4(rgb, 1.0);
 #endif
@@ -132,8 +130,10 @@ vec4 shade(mediump vec3 rawA, mediump vec3 rawB, out bool swept) {
 #define MIN_GAIN 0.004
 #endif
     mediump float ya = dot(a, vec3(0.25, 0.5, 0.25)), yb = dot(b, vec3(0.25, 0.5, 0.25));
-    mediump vec2 ga = vec2(dFdx(ya), dFdy(ya)), gb = vec2(dFdx(yb), dFdy(yb));
-    vec2 units = vec2(dFdx(uv.x), dFdy(uv.y)) / pixel;
+    // Adreno evaluates derivatives in the texture pipe. Group them into one instruction per axis.
+    vec3 dx = dFdx(vec3(ya, yb, uv.x)), dy = dFdy(vec3(ya, yb, uv.y));
+    mediump vec2 ga = vec2(dx.x, dy.x), gb = vec2(dx.y, dy.y);
+    vec2 units = vec2(dx.z, dy.z) / pixel;
 #ifdef LONG_PAIR
     vec2 edge_grad = (ga * gb) / (units * units);
     vec2 edge_vec = field.rg;
@@ -479,7 +479,7 @@ void main() {
     // Every lane in a derivative quad takes the same path. The guide is finer than the motion field.
     vec2 center = (2.0 * floor(gl_FragCoord.xy * 0.5) + 1.0) * guide_px;
     if (texture2D(zero_map, center).r > 0.5) {
-        gl_FragColor = vec4(128.0 / 255.0, 128.0 / 255.0, phase, 1.0);
+        gl_FragColor = pack_map(vec2(0.0), phase);
         return;
     }
 #endif

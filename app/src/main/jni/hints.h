@@ -1,4 +1,5 @@
 #pragma once
+#include "match.h"
 #include <android/asset_manager.h>
 #include <memory>
 #include <GLES2/gl2.h>
@@ -12,7 +13,7 @@ public:
     ~Hints();
     void reset();
     void copy(int slot, GLuint texture, GLuint blit, bool blend);
-    bool use(int older, int newer, GLuint pass, GLint table);
+    bool find(int older, int newer, match::Motion& motion);
     NpuUse usage() const;
 private:
     struct State;

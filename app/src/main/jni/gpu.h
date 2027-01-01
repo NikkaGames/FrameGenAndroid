@@ -33,8 +33,6 @@ private:
     std::unique_ptr<Search> candidates, fine_pick;
     struct Pins;
     std::unique_ptr<Pins> pins;
-    struct Strokes;
-    std::unique_ptr<Strokes> strokes;
     struct ZeroFlow;
     std::unique_ptr<ZeroFlow> zero_flow;
     struct Scene;
@@ -43,15 +41,19 @@ private:
     std::unique_ptr<Flat> flat;
     std::unique_ptr<Hints> hints;
     bool npu_on = false;
-    GLuint hinted = 0;
-    GLint hint_at = -1;
+    GLuint seeded = 0;
+    GLint seeds_at = -1;
     struct Query;
     std::unique_ptr<Query> query;
     void stride(int64_t frame, bool grid);
     void track(int64_t frame);
+    // Motion analysis samples sparsely. Half-size copies keep its reads in cache and filter detail below its grid.
+    int analysis(int slot) const { return halved ? halves + slot : slot; }
+    void shrink(int slot) const;
     void view_map(int older, int newer);
     void bind_pair(int older, int newer, GLenum unit = GL_TEXTURE0) const;
     void min_pass(int input, int output, int side, int out);
+    bool pick_pan(int older, int newer);
     void pan_pass(int older, int newer);
     void regional(int older, int newer);
     void vectors(int older, int newer);
@@ -63,10 +65,12 @@ private:
     int width, height, map_w, map_h, tiles_x, tiles_y, fine_w, fine_h, patch_w, patch_h;
     int small_w, small_h, wide_w, wide_h, seed_w, seed_h, side_w, side_h;
     int matte_w, matte_h, guide_w, guide_h;
+    bool halved;
     enum { patch0 = Timing::slots, small0 = 2 * Timing::slots, rows = 3 * Timing::slots,
            wide_map, field, dense, edge_map, surface, seeds, paths, detail, scene, last_pan, evidence,
            region, last_reg, matte, last_mat, mixture, sites, view, coeff, pose, last_pose, arc_map, guide, costs, groups, rough,
-           pan_map, thumb0, thumb1, anchor, trackrow, track0, external = track0 + Timing::slots };
+           pan_map, thumb0, thumb1, anchor, trackrow, track0, halves = track0 + Timing::slots,
+           external = halves + Timing::slots };
     GLuint copy, pack, reduce, camera[3], plane, minimum, search, wide, flow, refine, edge, show, blit, front = 0;
     GLuint match = 0, sides = 0, support = 0, object = 0;
     GLuint rank = 0, fit = 0, project = 0, curve = 0;
@@ -84,4 +88,6 @@ private:
     GLuint tex[external + 1] = {}, fbo[external] = {};
     GLint xform, blend_at, scan[3], min_side;
     bool grid_pan = false, mid_ok = false;
+    // Captures that were only passed through have no analysis copies yet.
+    bool bare[Timing::slots] = {};
 };

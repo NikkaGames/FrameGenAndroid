@@ -71,8 +71,8 @@ void main() {
     mediump float still = dot(abs(ra - rb), luma);
     bool pin = !left && !right;
 #ifdef GL_OES_standard_derivatives
-    float la = dot(ra, luma), lb = dot(rb, luma);
-    vec2 sa = vec2(dFdx(la), dFdy(la)), sb = vec2(dFdx(lb), dFdy(lb));
+    vec2 tone = vec2(dot(ra, luma), dot(rb, luma)), dx = dFdx(tone), dy = dFdy(tone);
+    vec2 sa = vec2(dx.x, dy.x), sb = vec2(dx.y, dy.y);
     vec2 edge = 0.5 * (abs(sa) + abs(sb) - abs(sa - sb));
     pin = pin || (still < 0.050 && max(edge.x, edge.y) > 0.017 + 2.0 * still);
 #else
@@ -147,8 +147,8 @@ void main() {
     mediump vec3 ra = texture2D(older, uv).rgb, rb = texture2D(newer, uv).rgb;
     mediump float still = dot(abs(ra - rb), luma);
 #ifdef GL_OES_standard_derivatives
-    float la = dot(ra, luma), lb = dot(rb, luma);
-    vec2 sa = vec2(dFdx(la), dFdy(la)), sb = vec2(dFdx(lb), dFdy(lb));
+    vec2 tone = vec2(dot(ra, luma), dot(rb, luma)), dx = dFdx(tone), dy = dFdy(tone);
+    vec2 sa = vec2(dx.x, dy.x), sb = vec2(dx.y, dy.y);
     vec2 fixed_d = 0.5 * (abs(sa) + abs(sb) - abs(sa - sb));
     bool pin = still < 0.050 && max(fixed_d.x, fixed_d.y) > 0.017 + 2.0 * still &&
                (model != front_id || max(fixed_d.x, fixed_d.y) > 0.10);

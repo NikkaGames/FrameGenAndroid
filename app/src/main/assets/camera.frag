@@ -6,6 +6,10 @@ uniform vec2 scan;
 #ifdef TRACK_CAM
 uniform sampler2D tracks;
 #endif
+#ifdef SEED_CAM
+// Displacements to check, in analysis pixels. The previous camera motion completes the three-by-three set.
+uniform vec2 seeds[8];
+#endif
 
 void main() {
     vec2 code = texture2D(prior, vec2(0.5)).rg * 255.0 - 128.0;
@@ -27,6 +31,12 @@ void main() {
     shift = (track.rg * 255.0 - 128.0) / (320.0 * pixel.x);
     if (index >= 72.0) shift = (index - 72.0) * 0.25 * seed;
     shift = clamp(shift, vec2(MIN_MOVE), vec2(MAX_MOVE));
+#endif
+#ifdef SEED_CAM
+    vec2 cell = floor(gl_FragCoord.xy), group = floor(cell / 3.0);
+    int id = int(group.x + 3.0 * group.y);
+    shift = (id < 8 ? seeds[id] : seed) + 3.0 * (mod(cell, 3.0) - 1.0);
+    shift = clamp(floor(shift + 0.5), vec2(MIN_MOVE), vec2(MAX_MOVE));
 #endif
     vec2 off = shift * pixel;
     float total = 0.0, peak = 0.0;

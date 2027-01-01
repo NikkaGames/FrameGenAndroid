@@ -119,4 +119,21 @@ vec2 rawVec(vec2 v) { return v; }
 vec2 unpackVec(vec2 v) { return v; }
 vec2 trials(vec2 v) { return 4.0 * v; }
 const float MIN_MOVE = -128.0, MAX_MOVE = 124.0;
+#ifdef WARP_PASS
+// A guide cell holds a vector and a source weight. No motion with an even blend decodes to exactly zero.
+#ifdef DEEP_MAP
+vec4 pack_map(vec2 move, float weight) {
+    return vec4((512.0 + vec3(clamp(4.0 * move, -511.0, 511.0), 1022.0 * weight - 511.0)) / 1023.0, 1.0);
+}
+vec3 read_map(vec4 cell) { return (cell.rgb * 1023.0 - 512.0) * vec3(0.25, 0.25, 1.0 / 1022.0); }
+#else
+vec4 pack_map(vec2 move, float weight) {
+    return vec4((128.0 + vec3(codeVec(move), 254.0 * weight - 127.0)) / 255.0, 1.0);
+}
+vec3 read_map(vec4 cell) {
+    vec3 code = cell.rgb * 255.0 - 128.0;
+    return vec3(readVec(code.xy), code.z / 254.0);
+}
+#endif
+#endif
 #endif

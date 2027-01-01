@@ -24,7 +24,7 @@ FrameGenAndroid adds GPU frame interpolation to games on rooted Android phones. 
 
 **NPU acceleration** is enabled by default. The launcher checks the motion model on the accelerator, displays its hardware and reported driver or delegate version, and disables the switch when the check fails. Changes apply to the running renderer and are saved for later sessions.
 
-The scalable HUD shows output FPS, detected input FPS (`IN`), frame time and available hardware sensors. The NPU row shows how many frame pairs per second used accelerator results. On Qualcomm devices with accessible sysmon counters, `HMX` and `HVX` show device-wide matrix and vector engine utilization. `BATT` reports power at the battery with its charging or discharging state. It uses reported pack power or calculates watts from gauge voltage and current. Memory and regulator temperatures have separate rows.
+The scalable HUD shows output FPS, detected input FPS (`IN`), frame time and available hardware sensors. The NPU row shows how many frame pairs per second used accelerator results. It reads **GPU only** at 36 FPS input or below, where the renderer tracks the camera without the NPU. On Qualcomm devices with accessible sysmon counters, `HMX` and `HVX` show device-wide matrix and vector engine utilization. `BATT` reports power at the battery with its charging or discharging state. It uses reported pack power or calculates watts from gauge voltage and current. Memory and regulator temperatures have separate rows.
 
 On MediaTek devices such as the Xiaomi 13T, the HUD reads GPU load and frequency from GED or the Mali driver, and shared GPU memory from Mali's allocated page count. Temperatures come from the hottest sensor in each reported CPU, GPU, DRAM-channel or regulator group. The RAM row uses MT/s when the memory controller reports a DDR transfer rate and MHz when a clock is available.
 
@@ -32,15 +32,17 @@ On MediaTek devices such as the Xiaomi 13T, the HUD reads GPU load and frequency
 
 A C++ render thread acquires frames from an Android `SurfaceTexture`. During automatic detection the renderer displays real frames. Once the capture cadence settles, it selects the timing and motion search for the measured input rate. At or above the selected output rate, the renderer presents real captures directly. For interpolation, OpenGL ES shaders estimate camera and object motion once per pair and use luminance and chroma to select between the real captures at moving edges. At input rates above 36 FPS, motion analysis runs at up to 960 px on the long edge. Large captures reuse the pair’s midpoint motion field and sample the original captures at each display timestamp.
 
+When the capture’s long edge is at least 1920 px, the motion searches read a half-size copy of each frame. This reduces GPU memory traffic and filters out detail finer than the motion grid. Displayed colors still come from the full-size captures.
+
 At 36 FPS or below, the renderer fits a projective camera transform from tracked features. It also uses the preceding capture to distinguish moving foreground objects from newly visible scenery. The 960 px and 1280 px capture settings retain direct shading. Larger captures use a 960 px motion grid. On GPUs with vertex texture sampling, coherent camera pans reuse a midpoint field with quarter-pixel displacements and source weights. During independently moving foreground animations, the renderer recalculates visibility at each output timestamp. Native capture and presentation keep their full pixel dimensions. Interpolation typically buffers about two game frames.
 
 On compatible OpenGL ES 3.1 GPUs, compute shaders evaluate motion candidates in parallel. They accelerate foreground tracking at low input rates and regional motion searches at higher input rates. During camera movement, each workgroup also scores candidate displacements and samples narrow moving edges for four fine-grid cells. Ambiguous displacement scores and nearly stationary camera regions use the fragment shader's original displacement search. The fragment-shader path also supports devices without compute shaders.
 
-FrameGenAndroid automatically uses a hardware NPU for regional motion search when Android exposes a compatible NNAPI accelerator or Qualcomm HTP delegate. The NPU compares nine horizontal displacements for each block in a small copy of the game frame. The GPU checks those candidates against the captured frames. If a result misses its frame pair or the accelerator is unavailable, OpenGL ES performs the full search. The display thread never waits for inference.
+Above 36 FPS input, FrameGenAndroid uses a hardware NPU for the camera motion search when Android exposes a compatible NNAPI accelerator or Qualcomm HTP delegate. The NPU scores 81 displacements for each block in a small copy of the game frame. A quick CPU search centers that range first, and identical copies skip inference. The GPU then checks the best few against the captured frames instead of scanning more than 5,000 displacements. If a result misses its frame pair or the accelerator is unavailable, OpenGL ES performs the full scan. The display thread never waits for inference.
 
 At low input rates, compatible OpenGL ES 3 GPUs can reuse stationary-edge decisions across outputs when the display and capture dimensions match and the output rate is at least three times the input rate. Pixels near a decision threshold use the original edge calculation.
 
-Above 36 FPS input, OpenGL ES 3 GPUs can skip midpoint guide calculations in large captures wherever the surrounding motion vectors are all zero. At 60 FPS input and 144 Hz output or higher, GPUs with fragment image storage on OpenGL ES 3.1 can also reuse stationary-edge results. The first generated frame saves each pixel’s source difference and stroke decision. Later frames from that pair reuse them when the capture and output dimensions match. In mostly stationary scenes, pixels whose motion stays zero can also reuse their blend weights.
+Above 36 FPS input, OpenGL ES 3 GPUs can skip midpoint guide calculations in large captures wherever the surrounding motion vectors are all zero. The guide stores motion in quarter-pixel steps. Output pixels without motion finish after a single guide lookup.
 
 For large captures with a mostly stationary background, the renderer can mark motion-guide cells that use the same fixed-position blend. One filtered lookup identifies matching neighbors. The renderer switches guide formats between frame pairs as the scene changes.
 
@@ -53,6 +55,8 @@ python3 build.py
 ```
 
 The Termux build requires rooted access to the AIDE toolchain, Python 3, Java 11 or later, `keytool`, and `apksigner`. It uses up to two CPU cores, downloads checksum-verified ECJ and D8 jars on the first build, and signs the APK with a local debug key.
+
+`python3 model.py` rewrites the NPU model in `app/src/main/assets/motion.tflite`. Run it after changing the image, block or window size in `match.h`.
 
 | Build setting | Default |
 | --- | --- |
