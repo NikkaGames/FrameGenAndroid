@@ -436,7 +436,7 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
       wide_w((map_w + 79) / 80), wide_h((map_h + 79) / 80), seed_w((map_w + 15) / 16), seed_h((map_h + 15) / 16),
       side_w((map_w + 6) / 7), side_h((map_h + 6) / 7), matte_w((map_w + 5) / 6), matte_h((map_h + 5) / 6),
       guide_w((4 * map_w + 2) / 5), guide_h((4 * map_h + 2) / 5),
-      halved(std::max(w, h) >= 2 * std::max(map_w, map_h)) {
+      large(w > 1.2f * map_w || h > 1.2f * map_h) {
     const float dx = 1.f / map_w, dy = 1.f / map_h;
     glDisable(GL_DITHER); // Search coordinates and motion codes must survive a render pass.
     GLuint vert = shader(GL_VERTEX_SHADER, read_src(assets, "quad.vert"));
@@ -458,9 +458,8 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
     const std::string fine_fs = fine_src + read_src(assets, "refine.frag");
     edge = program(vert, motion_src("edge.frag"));
     const bool slow = Timing::long_gap(fps);
-    const bool native_map = w > 1.2f * map_w || h > 1.2f * map_h;
     GLint vert_tex = 0, all_tex = 0;
-    if (slow && native_map) {
+    if (slow && large) {
         glGetIntegerv(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, &vert_tex);
         glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &all_tex);
     }
@@ -471,13 +470,13 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
     int major = 0, minor = 0;
     if (ver) std::sscanf(ver, "OpenGL ES %d.%d", &major, &minor);
     // OpenGL ES 3 can render and filter ten-bit vectors. Older contexts keep the coarser byte codes.
-    const bool deep = !slow && native_map && major >= 3;
+    const bool deep = !slow && large && major >= 3;
     const std::string codec = deep ? "#define WARP_PASS\n#define DEEP_MAP\n" : "#define WARP_PASS\n";
-    const std::string warp = !slow && native_map ? codec + "#define SHORT_MAP\n" : codec;
+    const std::string warp = !slow && large ? codec + "#define SHORT_MAP\n" : codec;
     GLuint guide_vs = pair_map ? shader(GL_VERTEX_SHADER, range + read_src(assets, "guide.vert")) : vert;
     const std::string view_def = pair_map ? "#define PAIR_VIEW\n" : "";
     // Without a resolve pass, every low-rate draw writes color directly to the window.
-    const std::string direct = slow && !native_map ? "#define DIRECT_OUT\n" : "";
+    const std::string direct = slow && !large ? "#define DIRECT_OUT\n" : "";
     const std::string shade = direct + view_def + warp + motion_src("show.frag");
     show = program(guide_vs, shade);
     auto bind_out = [&](GLuint pass, bool pan) {
@@ -499,7 +498,7 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
         }
     };
     std::string display;
-    if (native_map) {
+    if (large) {
         display = codec + motion_src(slow ? "resolve.frag" : "sample.frag");
         resolve = program(guide_vs, display);
         bind_out(resolve, false);
@@ -717,7 +716,7 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
     glGenTextures(external + 1, tex);
     glGenFramebuffers(external, fbo);
     for (int i = 0; i < external; ++i) {
-        if (i >= halves && !halved) break;
+        if (i >= halves && !large) break;
         bind_tex(GL_TEXTURE_2D, tex[i]);
         int tw = i < patch0 ? w : patch_w, th = i < patch0 ? h : patch_h;
         if (i >= small0) { tw = small_w; th = small_h; }
@@ -794,7 +793,7 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
     glClearColor(0, 0, 0, 1);
     if (glGetError() != GL_NO_ERROR) throw std::runtime_error("GPU setup failed");
-    if (slow && native_map && major >= 3 && ext && std::strstr(ext, "GL_OES_standard_derivatives") &&
+    if (slow && large && major >= 3 && ext && std::strstr(ext, "GL_OES_standard_derivatives") &&
             !(w % 2 || h % 2)) {
         pins.reset(new Pins);
         try {
@@ -808,7 +807,7 @@ Gpu::Gpu(AAssetManager* assets, ASurfaceTexture* input, int w, int h, int fps, b
         }
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
     }
-    if (!slow && native_map && major >= 3) {
+    if (!slow && large && major >= 3) {
         zero_flow.reset(new ZeroFlow);
         try {
             zero_flow->open(assets, vert, shade, patch_w, patch_h);
@@ -971,7 +970,7 @@ void Gpu::copy_to(int slot, bool blend) {
 }
 
 void Gpu::shrink(int slot) const {
-    if (halved) {
+    if (large) {
         glBindFramebuffer(GL_FRAMEBUFFER, fbo[halves + slot]);
         glViewport(0, 0, (width + 1) / 2, (height + 1) / 2);
         glUseProgram(blit);

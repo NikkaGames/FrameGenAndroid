@@ -228,7 +228,7 @@ public class MainActivity extends Page {
         }
         final Sheet sheet = new Sheet(this, rates ? "Output rate" : "Capture resolution");
         TextView hint = type(rates ? "Max follows the display mode one second after launch." :
-                "Native keeps the display resolution. Adaptive chooses a capture size for the output rate.", 14, MUTED, false);
+                "Native follows the game's own resolution, up to the display's. Adaptive chooses a capture size for the output rate.", 14, MUTED, false);
         hint.setPadding(0, dp(6), 0, dp(12));
         sheet.body.addView(hint);
         ScrollView scroll = new ScrollView(this);

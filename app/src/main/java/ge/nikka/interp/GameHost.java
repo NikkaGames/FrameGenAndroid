@@ -33,10 +33,13 @@ public final class GameHost {
     private static volatile int scale;
     private static volatile boolean npu = true;
 
-    private static Object service(String name, String api) throws Exception {
-        Object binder = Class.forName("android.os.ServiceManager").getMethod("getService", String.class)
+    private static IBinder binder(String name) throws Exception {
+        return (IBinder)Class.forName("android.os.ServiceManager").getMethod("getService", String.class)
                 .invoke(null, name);
-        return Class.forName(api + "$Stub").getMethod("asInterface", IBinder.class).invoke(null, binder);
+    }
+
+    private static Object service(String name, String api) throws Exception {
+        return Class.forName(api + "$Stub").getMethod("asInterface", IBinder.class).invoke(null, binder(name));
     }
 
     private static final class ModeVote {
@@ -112,11 +115,11 @@ public final class GameHost {
         boolean shown, covered, npuOn;
 
         void open(Display panel, DisplayManager dm, Object window, AssetManager assets, Point size,
-                  int edge, int fps, float hz) throws Exception {
+                  int[] fit, int fps, float hz) throws Exception {
             int id = panel.getDisplayId();
-            float ratio = edge == MainActivity.NATIVE ? 1f : Math.min(1f, edge / (float)Math.max(size.x, size.y));
-            w = ratio == 1f ? size.x : Math.max(2, Math.round(size.x * ratio / 2) * 2);
-            h = ratio == 1f ? size.y : Math.max(2, Math.round(size.y * ratio / 2) * 2);
+            w = fit[0];
+            h = fit[1];
+            float ratio = Math.max(w, h) / (float)Math.max(size.x, size.y);
             DisplayMetrics metrics = new DisplayMetrics();
             panel.getRealMetrics(metrics);
             texture = new Player.Input();
@@ -167,6 +170,11 @@ public final class GameHost {
             player = Player.start(assets, texture, surface, w, h, fps, hz, npuOn);
             if (fps == 0) texture.watch(player);
             Log.i("InterpHost", "Game on display " + id + ", capture " + w + "x" + h);
+        }
+
+        boolean differs(int[] fit) {
+            // Layer frames are whole pixels, so a reading can be slightly off.
+            return Math.abs(fit[0] - w) > w / 100 || Math.abs(fit[1] - h) > h / 100;
         }
 
         void update(boolean shade) throws Exception {
@@ -330,13 +338,14 @@ public final class GameHost {
         pipe.setDaemon(true);
         pipe.start();
         Point size = new Point(), next = new Point();
+        GameSize drawn = new GameSize(app, binder("SurfaceFlinger"));
         Output output = null;
         try {
             if (launch) RootSide.launch(id, user, app);
             message("READY " + id);
             boolean waiting = false;
             float hz = fixed;
-            long sampleAt = 0, reportAt = 0;
+            long sampleAt = 0, reportAt = 0, sizeAt = 0;
             while (!closed && panel.isValid()) {
                 int state = windows.state;
                 boolean shade = state == GameWnd.SHADE;
@@ -379,11 +388,16 @@ public final class GameHost {
                     if (output != null) Player.rate(output.player, hz);
                 }
                 panel.getRealSize(next);
-                if (output == null || !size.equals(next)) {
+                if (output != null && now >= sizeAt) {
+                    // Each reading holds a compositor lock, so ask rarely once the size has settled.
+                    sizeAt = now + (drawn.update(output.w, output.h, now) ? 5000 : 1000);
+                }
+                int[] fit = drawn.fit(next.x, next.y, edge);
+                if (output == null || !size.equals(next) || output.differs(fit)) {
                     if (output != null) output.close();
                     output = new Output();
                     size.set(next.x, next.y);
-                    output.open(panel, dm, task.window, assets, size, edge, fps, hz);
+                    output.open(panel, dm, task.window, assets, size, fit, fps, hz);
                 }
                 float physical = panel.getMode().getRefreshRate();
                 Player.panel(output.player, physical);

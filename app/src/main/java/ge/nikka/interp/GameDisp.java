@@ -53,7 +53,7 @@ final class GameDisp {
         Class<?> cfg = Class.forName("android.hardware.display.VirtualDisplayConfig");
         Class<?> builder = Class.forName(cfg.getName() + "$Builder");
         Object b = builder.getConstructor(String.class, Integer.TYPE, Integer.TYPE, Integer.TYPE)
-                .newInstance("Interp capture", w, h, dpi);
+                .newInstance(GameSize.CAPTURE, w, h, dpi);
         builder.getMethod("setSurface", Surface.class).invoke(b, feed);
         builder.getMethod("setFlags", Integer.TYPE).invoke(b, DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY);
         builder.getMethod("setRequestedRefreshRate", Float.TYPE).invoke(b, hz);

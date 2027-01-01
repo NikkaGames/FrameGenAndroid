@@ -48,7 +48,7 @@ private:
     void stride(int64_t frame, bool grid);
     void track(int64_t frame);
     // Motion analysis samples sparsely. Half-size copies keep its reads in cache and filter detail below its grid.
-    int analysis(int slot) const { return halved ? halves + slot : slot; }
+    int analysis(int slot) const { return large ? halves + slot : slot; }
     void shrink(int slot) const;
     void view_map(int older, int newer);
     void bind_pair(int older, int newer, GLenum unit = GL_TEXTURE0) const;
@@ -65,7 +65,7 @@ private:
     int width, height, map_w, map_h, tiles_x, tiles_y, fine_w, fine_h, patch_w, patch_h;
     int small_w, small_h, wide_w, wide_h, seed_w, seed_h, side_w, side_h;
     int matte_w, matte_h, guide_w, guide_h;
-    bool halved;
+    bool large;
     enum { patch0 = Timing::slots, small0 = 2 * Timing::slots, rows = 3 * Timing::slots,
            wide_map, field, dense, edge_map, surface, seeds, paths, detail, scene, last_pan, evidence,
            region, last_reg, matte, last_mat, mixture, sites, view, coeff, pose, last_pose, arc_map, guide, costs, groups, rough,
